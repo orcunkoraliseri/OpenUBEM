@@ -270,7 +270,8 @@ GPUSIM_FN void gen_zone_air_step_1(
     float q_gain_conv, float heat_sp, float cool_sp,
     float max_heat_sup_t, float min_cool_sup_t,
     int has_hvac, int has_cooling, float w_site,
-    float *zt_new, float *w_new, float *sen_heat_w, float *tot_heat_w
+    float *zt_new, float *w_new, float *sen_heat_w, float *tot_heat_w,
+    float *sen_cool_w, float *tot_cool_w
 ) {
     float rho = gen_psy_rho_air(pb, t_mat, w_z);
     float cp = gen_psy_cp_air(w_z);
@@ -284,6 +285,8 @@ GPUSIM_FN void gen_zone_air_step_1(
     float w_sup = w_z;
     float sh = 0.0f;
     float th = 0.0f;
+    float sc = 0.0f;
+    float tc = 0.0f;
 
     if (has_hvac) {
         float q_heat_req = coeff_t * heat_sp - rhs_no_hvac;
@@ -298,6 +301,8 @@ GPUSIM_FN void gen_zone_air_step_1(
             float dT_sup = GPUSIM_FMAX(t_mat - min_cool_sup_t, 0.5f);
             m_sup = (-q_cool_req) / (cp * dT_sup);
             t_sup = min_cool_sup_t;
+            sc = m_sup * cp * (t_mat - t_sup);
+            tc = sc;
         }
     }
 
@@ -309,6 +314,8 @@ GPUSIM_FN void gen_zone_air_step_1(
     *w_new = (vamfl * w_site + m_sup * w_sup + w_hist) / GPUSIM_FMAX((11.0f / 6.0f) * m_air + vamfl + m_sup, 1.0e-12f);
     *sen_heat_w = sh;
     *tot_heat_w = th;
+    *sen_cool_w = sc;
+    *tot_cool_w = tc;
 }
 
 GPUSIM_FN void gen_step_building(
@@ -441,7 +448,9 @@ GPUSIM_FN void gen_step_building(
     GPUSIM_GLOBAL int *num_sys_last,
     // Outputs
     GPUSIM_GLOBAL float *hourly_heating_j,
+    GPUSIM_GLOBAL float *hourly_cooling_j,
     GPUSIM_GLOBAL float *zone_annual_kwh,
+    GPUSIM_GLOBAL float *zone_annual_cool_kwh,
     GPUSIM_GLOBAL float *zone_temp_rec,
     float *day_max_t_io,
     float *day_min_t_io,
@@ -755,6 +764,7 @@ GPUSIM_FN void gen_step_building(
 
     // 4. Zone air balance & IdealLoads per zone
     float bldg_heat_j = 0.0f;
+    float bldg_cool_j = 0.0f;
     float bldg_sen_w = 0.0f;
     for (int z = z0; z < z1; ++z) {
         int zs0 = zone_surf_offset[z];
@@ -787,17 +797,18 @@ GPUSIM_FN void gen_step_building(
         float xm[4], wp[4];
         for (int k = 0; k < 4; ++k) { xm[k] = xmat[z * 4 + k]; wp[k] = w_prev[z * 4 + k]; }
 
-        float zt_new, w_new, sh, th;
+        float zt_new, w_new, sh, th, sc, tc;
         gen_zone_air_step_1(
             t_mat[z], w_zone[z], pb_site, vol, dt_zone_sec,
             xm, wp, sum_ha, sum_hat, mcpv, vamfl, mcptv,
             q_gain_c, heat_sp, cool_sp, max_ht, min_ct, has_hvac, has_cool, w_site,
-            &zt_new, &w_new, &sh, &th
+            &zt_new, &w_new, &sh, &th, &sc, &tc
         );
 
         float ztav = zt_new;
         float w_avg = w_new;
         float heat_j = th * dt_zone_sec;
+        float cool_j = tc * dt_zone_sec;
         float sen_w = sh;
         int n_sys = 1;
 
@@ -820,14 +831,14 @@ GPUSIM_FN void gen_step_building(
                 for (int k = 0; k < 4; ++k) { b_dsx[k] = dsxmat[z * 4 + k]; b_dsw[k] = dsw_prev[z * 4 + k]; }
             }
 
-            float acc_zt = 0.0f, acc_w = 0.0f, acc_e = 0.0f, acc_sen = 0.0f;
+            float acc_zt = 0.0f, acc_w = 0.0f, acc_e = 0.0f, acc_cool_j = 0.0f, acc_sen = 0.0f;
             for (int ss = 0; ss < n_sub; ++ss) {
-                float zts, wns, shs, ths;
+                float zts, wns, shs, ths, scs, tcs;
                 gen_zone_air_step_1(
                     b_mat, b_w, pb_site, vol, dt_sub_sec,
                     b_dsx, b_dsw, sum_ha, sum_hat, mcpv, vamfl, mcptv,
                     q_gain_c, heat_sp, cool_sp, max_ht, min_ct, has_hvac, has_cool, w_site,
-                    &zts, &wns, &shs, &ths
+                    &zts, &wns, &shs, &ths, &scs, &tcs
                 );
                 b_mat = zts; b_w = wns;
                 b_dsx[3] = b_dsx[2]; b_dsx[2] = b_dsx[1]; b_dsx[1] = b_dsx[0]; b_dsx[0] = b_mat;
@@ -835,11 +846,12 @@ GPUSIM_FN void gen_step_building(
                 acc_zt += b_mat * frac_sub;
                 acc_w += b_w * frac_sub;
                 acc_e += ths * dt_sub_sec;
+                acc_cool_j += tcs * dt_sub_sec;
                 acc_sen += shs * frac_sub;
             }
             zt_new = b_mat; w_new = b_w;
             ztav = acc_zt; w_avg = acc_w;
-            heat_j = acc_e; sen_w = acc_sen;
+            heat_j = acc_e; cool_j = acc_cool_j; sen_w = acc_sen;
             for (int k = 0; k < 4; ++k) { dsxmat[z * 4 + k] = b_dsx[k]; dsw_prev[z * 4 + k] = b_dsw[k]; }
         }
 
@@ -851,9 +863,11 @@ GPUSIM_FN void gen_step_building(
         num_sys_last[z] = n_sys;
 
         bldg_heat_j += heat_j;
+        bldg_cool_j += cool_j;
         bldg_sen_w += sen_w;
         if (!is_warmup) {
             zone_annual_kwh[z] += heat_j * (1.0f / 3.6e6f);
+            zone_annual_cool_kwh[z] += cool_j * (1.0f / 3.6e6f);
             if (record_zone_temp) {
                 zone_temp_rec[z * n_weather_steps + step] = ztav;
             }
@@ -865,6 +879,7 @@ GPUSIM_FN void gen_step_building(
 
     if (!is_warmup) {
         hourly_heating_j[b * 8760 + hr] += bldg_heat_j;
+        hourly_cooling_j[b * 8760 + hr] += bldg_cool_j;
     } else {
         if (bldg_sen_w > *day_max_h_io) *day_max_h_io = bldg_sen_w;
     }
@@ -1024,8 +1039,10 @@ GPUSIM_FN void gen_step_zone(
     GPUSIM_GLOBAL int *num_sys_last,
     // Outputs
     GPUSIM_GLOBAL float *zone_annual_kwh,
+    GPUSIM_GLOBAL float *zone_annual_cool_kwh,
     GPUSIM_GLOBAL float *zone_temp_rec,
     float *step_heat_j_out,
+    float *step_cool_j_out,
     float *day_max_t_io,
     float *day_min_t_io,
     float *day_max_h_io
@@ -1379,17 +1396,18 @@ GPUSIM_FN void gen_step_zone(
     float xm[4], wp[4];
     for (int k = 0; k < 4; ++k) { xm[k] = xmat[z * 4 + k]; wp[k] = w_prev[z * 4 + k]; }
 
-    float zt_new, w_new, sh, th;
+    float zt_new, w_new, sh, th, sc, tc;
     gen_zone_air_step_1(
         tz, w_zone[z], pb_site, vol, dt_zone_sec,
         xm, wp, sum_ha, sum_hat, mcpv, vamfl, mcptv,
         q_gain_c, heat_sp, cool_sp, max_ht, min_ct, has_hvac, has_cool, w_site,
-        &zt_new, &w_new, &sh, &th
+        &zt_new, &w_new, &sh, &th, &sc, &tc
     );
 
     float ztav = zt_new;
     float w_avg = w_new;
     float heat_j = th * dt_zone_sec;
+    float cool_j = tc * dt_zone_sec;
     float sen_w = sh;
     int n_sys = 1;
 
@@ -1412,14 +1430,14 @@ GPUSIM_FN void gen_step_zone(
             for (int k = 0; k < 4; ++k) { b_dsx[k] = dsxmat[z * 4 + k]; b_dsw[k] = dsw_prev[z * 4 + k]; }
         }
 
-        float acc_zt = 0.0f, acc_w = 0.0f, acc_e = 0.0f, acc_sen = 0.0f;
+        float acc_zt = 0.0f, acc_w = 0.0f, acc_e = 0.0f, acc_cool_j = 0.0f, acc_sen = 0.0f;
         for (int ss = 0; ss < n_sub; ++ss) {
-            float zts, wns, shs, ths;
+            float zts, wns, shs, ths, scs, tcs;
             gen_zone_air_step_1(
                 b_mat, b_w, pb_site, vol, dt_sub_sec,
                 b_dsx, b_dsw, sum_ha, sum_hat, mcpv, vamfl, mcptv,
                 q_gain_c, heat_sp, cool_sp, max_ht, min_ct, has_hvac, has_cool, w_site,
-                &zts, &wns, &shs, &ths
+                &zts, &wns, &shs, &ths, &scs, &tcs
             );
             b_mat = zts; b_w = wns;
             b_dsx[3] = b_dsx[2]; b_dsx[2] = b_dsx[1]; b_dsx[1] = b_dsx[0]; b_dsx[0] = b_mat;
@@ -1427,11 +1445,12 @@ GPUSIM_FN void gen_step_zone(
             acc_zt += b_mat * frac_sub;
             acc_w += b_w * frac_sub;
             acc_e += ths * dt_sub_sec;
+            acc_cool_j += tcs * dt_sub_sec;
             acc_sen += shs * frac_sub;
         }
         zt_new = b_mat; w_new = b_w;
         ztav = acc_zt; w_avg = acc_w;
-        heat_j = acc_e; sen_w = acc_sen;
+        heat_j = acc_e; cool_j = acc_cool_j; sen_w = acc_sen;
         for (int k = 0; k < 4; ++k) { dsxmat[z * 4 + k] = b_dsx[k]; dsw_prev[z * 4 + k] = b_dsw[k]; }
     }
 
@@ -1444,12 +1463,15 @@ GPUSIM_FN void gen_step_zone(
 
     if (!is_warmup) {
         zone_annual_kwh[z] += heat_j * (1.0f / 3.6e6f);
+        zone_annual_cool_kwh[z] += cool_j * (1.0f / 3.6e6f);
         *step_heat_j_out = heat_j;
+        *step_cool_j_out = cool_j;
         if (record_zone_temp) {
             zone_temp_rec[z * n_weather_steps + step] = ztav;
         }
     } else {
         *step_heat_j_out = 0.0f;
+        *step_cool_j_out = 0.0f;
         if (ztav > *day_max_t_io) *day_max_t_io = ztav;
         if (ztav < *day_min_t_io) *day_min_t_io = ztav;
         if (sen_w > *day_max_h_io) *day_max_h_io = sen_w;

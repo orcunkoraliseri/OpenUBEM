@@ -253,52 +253,96 @@ def _float_field(obj: ParsedIdfObject, index: int, default: float = 0.0) -> floa
 def _newell_area_and_normal(
     verts: np.ndarray,
 ) -> tuple[float, np.ndarray]:
-    """Vectors.cc::CreateNewellAreaVector"""
-    n_sides = len(verts)
-    v1 = verts[1] - verts[0]
-    area_vec = np.zeros(3, dtype=np.float64)
+    """Compute surface area and outward unit normal via Newell's method.
+
+    Matches EnergyPlus ``Vectors.cc::CreateNewellAreaVector`` using direct
+    3D scalar arithmetic to avoid NumPy per-call ``np.cross`` overhead.
+
+    Args:
+        verts: Vertex array of shape ``(N, 3)`` in metres.
+
+    Returns:
+        Tuple ``(gross_area, norm_vec)`` where ``norm_vec`` is a length-3
+        float64 unit normal vector.
+    """
+    pts = verts.tolist()
+    n_sides = len(pts)
+    p0x, p0y, p0z = pts[0]
+    v1x = pts[1][0] - p0x
+    v1y = pts[1][1] - p0y
+    v1z = pts[1][2] - p0z
+    ax = 0.0
+    ay = 0.0
+    az = 0.0
     for idx in range(2, n_sides):
-        v2 = verts[idx] - verts[0]
-        area_vec += np.cross(v1, v2)
-        v1 = v2
-    area_vec *= 0.5
-    gross_area = float(np.linalg.norm(area_vec))
+        px, py, pz = pts[idx]
+        v2x = px - p0x
+        v2y = py - p0y
+        v2z = pz - p0z
+        ax += v1y * v2z - v1z * v2y
+        ay += v1z * v2x - v1x * v2z
+        az += v1x * v2y - v1y * v2x
+        v1x, v1y, v1z = v2x, v2y, v2z
+    gross_area = 0.5 * math.sqrt(ax * ax + ay * ay + az * az)
 
     xval = 0.0
     yval = 0.0
     zval = 0.0
     for idx in range(n_sides):
-        cur = verts[idx]
-        nxt = verts[(idx + 1) % n_sides]
-        xval += (cur[1] - nxt[1]) * (cur[2] + nxt[2])
-        yval += (cur[2] - nxt[2]) * (cur[0] + nxt[0])
-        zval += (cur[0] - nxt[0]) * (cur[1] + nxt[1])
-    norm_vec = np.array([xval, yval, zval], dtype=np.float64)
-    norm_len = float(np.linalg.norm(norm_vec))
+        cx, cy, cz = pts[idx]
+        nx, ny, nz = pts[idx + 1] if idx + 1 < n_sides else pts[0]
+        xval += (cy - ny) * (cz + nz)
+        yval += (cz - nz) * (cx + nx)
+        zval += (cx - nx) * (cy + ny)
+    norm_len = math.sqrt(xval * xval + yval * yval + zval * zval)
     if norm_len > 0.0:
-        norm_vec = norm_vec / norm_len
+        inv = 1.0 / norm_len
+        norm_vec = np.array([xval * inv, yval * inv, zval * inv], dtype=np.float64)
+    else:
+        norm_vec = np.array([xval, yval, zval], dtype=np.float64)
     return gross_area, norm_vec
 
 
 def _determine_azimuth_and_tilt(
     verts: np.ndarray, normal: np.ndarray
 ) -> tuple[float, float]:
-    """Vectors.cc::DetermineAzimuthAndTilt"""
-    v0 = verts[2] - verts[1]
-    v1 = verts[0] - verts[1]
-    v2 = np.cross(v0, v1)
-    v2_norm = float(np.linalg.norm(v2))
-    cs3_2 = v2 / v2_norm if v2_norm > 0.0 else normal
-    v0_norm = float(np.linalg.norm(v0))
-    cs3_0 = v0 / v0_norm if v0_norm > 0.0 else np.array([1.0, 0.0, 0.0])
+    """Compute surface azimuth and tilt angles in degrees.
 
-    z_unit = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    costheta = float(np.dot(cs3_2, z_unit))
-    if abs(costheta) < 1.0 - 1.12e-16:
-        x2 = np.cross(z_unit, cs3_2)
-        rotang_0 = math.atan2(float(x2[1]), float(x2[0]))
+    Matches EnergyPlus ``Vectors.cc::DetermineAzimuthAndTilt``.
+
+    Args:
+        verts: Vertex array of shape ``(N, 3)`` with ``N >= 3``.
+        normal: Length-3 outward unit normal vector.
+
+    Returns:
+        Tuple ``(azimuth_deg, tilt_deg)``.
+    """
+    pts = verts.tolist()
+    p0x, p0y, p0z = pts[0]
+    p1x, p1y, p1z = pts[1]
+    p2x, p2y, p2z = pts[2]
+    v0x, v0y, v0z = p2x - p1x, p2y - p1y, p2z - p1z
+    v1x, v1y, v1z = p0x - p1x, p0y - p1y, p0z - p1z
+    v2x = v0y * v1z - v0z * v1y
+    v2y = v0z * v1x - v0x * v1z
+    v2z = v0x * v1y - v0y * v1x
+    v2_norm = math.sqrt(v2x * v2x + v2y * v2y + v2z * v2z)
+    if v2_norm > 0.0:
+        inv2 = 1.0 / v2_norm
+        c2x, c2y, c2z = v2x * inv2, v2y * inv2, v2z * inv2
     else:
-        rotang_0 = math.atan2(float(cs3_0[1]), float(cs3_0[0]))
+        c2x, c2y, c2z = float(normal[0]), float(normal[1]), float(normal[2])
+    v0_norm = math.sqrt(v0x * v0x + v0y * v0y + v0z * v0z)
+    if v0_norm > 0.0:
+        inv0 = 1.0 / v0_norm
+        c0x, c0y = v0x * inv0, v0y * inv0
+    else:
+        c0x, c0y = 1.0, 0.0
+
+    if abs(c2z) < 1.0 - 1.12e-16:
+        rotang_0 = math.atan2(c2x, -c2y)
+    else:
+        rotang_0 = math.atan2(c0y, c0x)
 
     nz = max(-1.0, min(1.0, float(normal[2])))
     tilt = math.degrees(math.acos(nz))
@@ -320,25 +364,51 @@ def _determine_azimuth_and_tilt(
 def _polygon_centroid(
     verts: np.ndarray, gross_area: float
 ) -> tuple[float, float, float]:
-    """SurfaceGeometry.cc::CalcSurfaceCentroid"""
-    n_sides = len(verts)
+    """Compute 3D polygon centroid matching ``SurfaceGeometry.cc::CalcSurfaceCentroid``.
+
+    Args:
+        verts: Vertex array of shape ``(N, 3)``.
+        gross_area: Surface gross area in m2.
+
+    Returns:
+        Tuple ``(cx, cy, cz)`` centroid coordinates.
+    """
+    pts = verts.tolist()
+    n_sides = len(pts)
     if n_sides == 3:
-        cen = (verts[0] + verts[1] + verts[2]) / 3.0
-        return float(cen[0]), float(cen[1]), float(cen[2])
+        p0, p1, p2 = pts[0], pts[1], pts[2]
+        return (
+            (p0[0] + p1[0] + p2[0]) / 3.0,
+            (p0[1] + p1[1] + p2[1]) / 3.0,
+            (p0[2] + p1[2] + p2[2]) / 3.0,
+        )
     if n_sides == 4 and gross_area > 0.0:
-        c1 = (verts[0] + verts[1] + verts[2]) / 3.0
-        a1 = 0.5 * float(
-            np.linalg.norm(np.cross(verts[1] - verts[0], verts[2] - verts[0]))
-        )
-        c2 = (verts[0] + verts[2] + verts[3]) / 3.0
-        a2 = 0.5 * float(
-            np.linalg.norm(np.cross(verts[2] - verts[0], verts[3] - verts[0]))
-        )
+        p0, p1, p2, p3 = pts[0], pts[1], pts[2], pts[3]
+        u1x, u1y, u1z = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+        u2x, u2y, u2z = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+        u3x, u3y, u3z = p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]
+        c1x = u1y * u2z - u1z * u2y
+        c1y = u1z * u2x - u1x * u2z
+        c1z = u1x * u2y - u1y * u2x
+        a1 = 0.5 * math.sqrt(c1x * c1x + c1y * c1y + c1z * c1z)
+        c2x = u2y * u3z - u2z * u3y
+        c2y = u2z * u3x - u2x * u3z
+        c2z = u2x * u3y - u2y * u3x
+        a2 = 0.5 * math.sqrt(c2x * c2x + c2y * c2y + c2z * c2z)
         denom = a1 + a2
-        cen = (c1 * a1 + c2 * a2) / denom if denom > 0.0 else verts.mean(axis=0)
-        return float(cen[0]), float(cen[1]), float(cen[2])
-    cen = verts.mean(axis=0)
-    return float(cen[0]), float(cen[1]), float(cen[2])
+        if denom > 0.0:
+            inv_3d = 1.0 / (3.0 * denom)
+            return (
+                ((p0[0] + p1[0] + p2[0]) * a1 + (p0[0] + p2[0] + p3[0]) * a2) * inv_3d,
+                ((p0[1] + p1[1] + p2[1]) * a1 + (p0[1] + p2[1] + p3[1]) * a2) * inv_3d,
+                ((p0[2] + p1[2] + p2[2]) * a1 + (p0[2] + p2[2] + p3[2]) * a2) * inv_3d,
+            )
+    inv_n = 1.0 / n_sides
+    return (
+        sum(p[0] for p in pts) * inv_n,
+        sum(p[1] for p in pts) * inv_n,
+        sum(p[2] for p in pts) * inv_n,
+    )
 
 
 def _parse_vertices(fields: list[str], start_idx: int) -> np.ndarray:

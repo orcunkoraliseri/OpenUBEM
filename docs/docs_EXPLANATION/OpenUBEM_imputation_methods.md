@@ -109,6 +109,17 @@ An optional second family of **opt-in Google Maps Platform fusion adapters** liv
   (`openubem/acquisition/gmaps_bigquery_scout.py`) that flag elevated process-load districts
   (`high_process_load_alert`).
 
+All three Google Maps adapters are implemented and offline-verified with mocked HTTP/synthetic
+fixtures (live API smoke testing and ground-truth RMSE benchmarking await runtime credentials;
+see `docs/docs_DONE/GMaps/PROMPT_MANAGER_gmaps_handoff.md`).
+
+> **Scope boundary — Copernicus CDSE (`General Public`) is excluded from Stage 2 fusion:**
+> OpenUBEM's available Copernicus Data Space Ecosystem (`CDSE`) `General Public` tier provides
+> `10 m`–`1 km` Sentinel and WorldCover rasters with **zero `<3 m` VHR imagery**. Those rasters
+> are physically too coarse to resolve individual building footprints, heights, roof pitch, or
+> window-to-wall ratios and must never be wired into Stage 2 `fusion.py` (`docs/docs_DONE/CDSE_access/PROMPT_CDSE_OpenUBEM_Integration.md`);
+> CDSE is scoped exclusively to opt-in Stage 6 land-surface and report-only LST context.
+
 **Measured coverage and residual, per cell** (fusion fill, floor-applied, then the `spatial` tier's
 in-cell donor pass; percentages of each cell's original gap): `nyc_suburban` 1271 fused + 303
 spatial-filled, **15 (0.9 %) still `NaN`**; `nyc_rural` 89 fused + 37 spatial-filled, **72 (36.4 %)
@@ -307,5 +318,6 @@ today.
 *OpenUBEM — missing-input imputation methods. Plain-language reference; the DESIGN spec (§3E)
 and the arc record remain the binding source of truth. Documents the four-tier cascade
 (`fusion`/`spatial`/`statistical`/`ml`), the Phase-A–E arc mapping, the accepted
-variance-collapse limit of the Phase-B/Phase-C central-tendency methods (2026-07-16), and the
-opt-in `gmaps_fusion.py` Google Maps adapters (2026-11-13).*
+variance-collapse limit of the Phase-B/Phase-C central-tendency methods (2026-07-16), the
+opt-in `gmaps_fusion.py` Google Maps adapters (2026-11-13), and the CDSE General Public
+Stage-2 exclusion guardrail (2026-11-28).*

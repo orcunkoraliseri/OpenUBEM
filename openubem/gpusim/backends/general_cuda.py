@@ -229,7 +229,9 @@ __global__ void gen_warmup_day_kernel(
     float *dsw_prev,
     int *num_sys_last,
     float *hourly_heating_j,
+    float *hourly_cooling_j,
     float *zone_annual_kwh,
+    float *zone_annual_cool_kwh,
     float *zone_temp_rec,
     int *wu_still,
     int *wu_days,
@@ -271,8 +273,8 @@ __global__ void gen_warmup_day_kernel(
             theta1_win, theta2_win, h_conv_in, ctf_const_in, ctf_const_out,
             q_sol_out, q_sw_in, q_sol_win, modal_z,
             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
-            hourly_heating_j, zone_annual_kwh, zone_temp_rec,
-            &max_t, &min_t, &max_h
+            hourly_heating_j, hourly_cooling_j, zone_annual_kwh, zone_annual_cool_kwh,
+            zone_temp_rec, &max_t, &min_t, &max_h
         );
     }
 
@@ -413,7 +415,9 @@ __global__ void gen_run_chunk_kernel(
     float *dsw_prev,
     int *num_sys_last,
     float *hourly_heating_j,
+    float *hourly_cooling_j,
     float *zone_annual_kwh,
+    float *zone_annual_cool_kwh,
     float *zone_temp_rec
 ) {
     int b = (int)(blockIdx.x * blockDim.x + threadIdx.x);
@@ -446,8 +450,8 @@ __global__ void gen_run_chunk_kernel(
             theta1_win, theta2_win, h_conv_in, ctf_const_in, ctf_const_out,
             q_sol_out, q_sw_in, q_sol_win, modal_z,
             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
-            hourly_heating_j, zone_annual_kwh, zone_temp_rec,
-            &d1, &d2, &d3
+            hourly_heating_j, hourly_cooling_j, zone_annual_kwh, zone_annual_cool_kwh,
+            zone_temp_rec, &d1, &d2, &d3
         );
     }
 }
@@ -574,6 +578,7 @@ __global__ void gen_warmup_zone_day_kernel(
     float *dsw_prev,
     int *num_sys_last,
     float *zone_annual_kwh,
+    float *zone_annual_cool_kwh,
     float *zone_temp_rec,
     int *z_wu_still,
     int *z_wu_days,
@@ -589,6 +594,7 @@ __global__ void gen_warmup_zone_day_kernel(
     float min_t = 1000.0f;
     float max_h = -9999.0f;
     float dummy_hj = 0.0f;
+    float dummy_cj = 0.0f;
 
     for (int step = 0; step < steps_per_day; ++step) {
         int begin_env = (day == 1 && step == 0) ? 1 : 0;
@@ -617,8 +623,8 @@ __global__ void gen_warmup_zone_day_kernel(
             theta1_win, theta2_win, h_conv_in, ctf_const_in, ctf_const_out,
             q_sol_out, q_sw_in, q_sol_win, modal_z,
             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
-            zone_annual_kwh, zone_temp_rec,
-            &dummy_hj, &max_t, &min_t, &max_h
+            zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec,
+            &dummy_hj, &dummy_cj, &max_t, &min_t, &max_h
         );
     }
 
@@ -758,7 +764,9 @@ __global__ void gen_run_zone_chunk_kernel(
     float *dsw_prev,
     int *num_sys_last,
     float *hourly_heating_j,
+    float *hourly_cooling_j,
     float *zone_annual_kwh,
+    float *zone_annual_cool_kwh,
     float *zone_temp_rec
 ) {
     int z = (int)(blockIdx.x * blockDim.x + threadIdx.x);
@@ -768,14 +776,18 @@ __global__ void gen_run_zone_chunk_kernel(
     float d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
     int cur_hr = step_start / sph;
     float hr_acc = 0.0f;
+    float hr_cool_acc = 0.0f;
     for (int step = step_start; step < step_end; ++step) {
         int hr = step / sph;
         if (hr != cur_hr) {
             if (hr_acc > 0.0f) atomicAdd(&hourly_heating_j[b * 8760 + cur_hr], hr_acc);
+            if (hr_cool_acc > 0.0f) atomicAdd(&hourly_cooling_j[b * 8760 + cur_hr], hr_cool_acc);
             cur_hr = hr;
             hr_acc = 0.0f;
+            hr_cool_acc = 0.0f;
         }
         float step_hj = 0.0f;
+        float step_cj = 0.0f;
         gen_step_zone(
             z, step, 0, 0, sph, n_run_steps, has_shading, record_zone_temp,
             site_idx, terrain_idx, site_ground_temp, h_conv_min,
@@ -801,12 +813,14 @@ __global__ void gen_run_zone_chunk_kernel(
             theta1_win, theta2_win, h_conv_in, ctf_const_in, ctf_const_out,
             q_sol_out, q_sw_in, q_sol_win, modal_z,
             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
-            zone_annual_kwh, zone_temp_rec,
-            &step_hj, &d1, &d2, &d3
+            zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec,
+            &step_hj, &step_cj, &d1, &d2, &d3
         );
         hr_acc += step_hj;
+        hr_cool_acc += step_cj;
     }
     if (hr_acc > 0.0f) atomicAdd(&hourly_heating_j[b * 8760 + cur_hr], hr_acc);
+    if (hr_cool_acc > 0.0f) atomicAdd(&hourly_cooling_j[b * 8760 + cur_hr], hr_cool_acc);
 }
 
 } // extern "C"
@@ -832,7 +846,7 @@ def _compile_general_cuda_module():
 
 @dataclass(frozen=True)
 class GeneralSimResult:
-    """Outputs of the unified multi-rung CUDA simulation."""
+    """Outputs of the unified multi-rung CUDA and native host simulations."""
 
     building_ids: list[str]
     rungs: list[str]
@@ -844,6 +858,9 @@ class GeneralSimResult:
     zone_mean_air_temp_c: np.ndarray | None  # [Z, T] float32 if recorded
     gpu_s: float
     max_launch_s: float
+    hourly_cooling_j: np.ndarray | None = None        # [B, 8760] float64
+    annual_cooling_kwh: np.ndarray | None = None      # [B] float64
+    zone_annual_cool_kwh: np.ndarray | None = None    # [Z] float64
 
 
 def _pack_site_weather_gpu(sites: list[WeatherSeries]):
@@ -1013,7 +1030,9 @@ def run_general_cuda(
     g_wumaxh = cp.zeros(b_size, dtype=cp.float32)
 
     g_hr_j = cp.zeros((b_size, 8760), dtype=cp.float32)
+    g_hr_cool_j = cp.zeros((b_size, 8760), dtype=cp.float32)
     g_zkwh = cp.zeros(z_tot, dtype=cp.float32)
+    g_zcool_kwh = cp.zeros(z_tot, dtype=cp.float32)
     g_ztemp = cp.zeros((z_tot, n_run_steps), dtype=cp.float32) if record_zone_temp else cp.zeros(1, dtype=cp.float32)
 
     grid = ((b_size + block_size - 1) // block_size,)
@@ -1070,7 +1089,7 @@ def run_general_cuda(
                     g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
                     g_qso, g_qswi, g_qsw, g_mz,
                     g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
-                    g_zkwh, g_ztemp,
+                    g_zkwh, g_zcool_kwh, g_ztemp,
                     g_zwustill, g_zwudays, g_zwumaxt, g_zwumint, g_zwumaxh,
                 ),
             )
@@ -1107,7 +1126,7 @@ def run_general_cuda(
                     g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
                     g_qso, g_qswi, g_qsw, g_mz,
                     g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
-                    g_hr_j, g_zkwh, g_ztemp,
+                    g_hr_j, g_hr_cool_j, g_zkwh, g_zcool_kwh, g_ztemp,
                 ),
             )
             cp.cuda.Stream.null.synchronize()
@@ -1115,9 +1134,13 @@ def run_general_cuda(
 
         gpu_s = time.perf_counter() - t_gpu0
         hr_j = g_hr_j.get().astype(np.float64)
+        hr_cool_j = g_hr_cool_j.get().astype(np.float64)
         z_kwh = g_zkwh.get().astype(np.float64)
+        z_cool_kwh = g_zcool_kwh.get().astype(np.float64)
         ann_kwh = np.zeros(b_size, dtype=np.float64)
         np.add.at(ann_kwh, batch.zone_bldg_idx, z_kwh)
+        ann_cool_kwh = np.zeros(b_size, dtype=np.float64)
+        np.add.at(ann_cool_kwh, batch.zone_bldg_idx, z_cool_kwh)
         zwu = g_zwudays.get().astype(np.int32)
         wu_days = np.zeros(b_size, dtype=np.int32)
         np.maximum.at(wu_days, batch.zone_bldg_idx, zwu)
@@ -1133,6 +1156,9 @@ def run_general_cuda(
             zone_mean_air_temp_c=z_temp,
             gpu_s=gpu_s,
             max_launch_s=max_launch,
+            hourly_cooling_j=hr_cool_j,
+            annual_cooling_kwh=ann_cool_kwh,
+            zone_annual_cool_kwh=z_cool_kwh,
         )
 
     for day in range(1, max_wu + 1):
@@ -1155,7 +1181,7 @@ def run_general_cuda(
                 g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
                 g_qso, g_qswi, g_qsw, g_mz,
                 g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
-                g_hr_j, g_zkwh, g_ztemp,
+                g_hr_j, g_hr_cool_j, g_zkwh, g_zcool_kwh, g_ztemp,
                 g_wustill, g_wudays, g_wumaxt, g_wumint, g_wumaxh,
             ),
         )
@@ -1192,7 +1218,7 @@ def run_general_cuda(
                 g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
                 g_qso, g_qswi, g_qsw, g_mz,
                 g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
-                g_hr_j, g_zkwh, g_ztemp,
+                g_hr_j, g_hr_cool_j, g_zkwh, g_zcool_kwh, g_ztemp,
             ),
         )
         cp.cuda.Stream.null.synchronize()
@@ -1200,8 +1226,11 @@ def run_general_cuda(
 
     gpu_s = time.perf_counter() - t_gpu0
     hr_j = g_hr_j.get().astype(np.float64)
+    hr_cool_j = g_hr_cool_j.get().astype(np.float64)
     ann_kwh = np.sum(hr_j, axis=1, dtype=np.float64) / 3.6e6
+    ann_cool_kwh = np.sum(hr_cool_j, axis=1, dtype=np.float64) / 3.6e6
     z_kwh = g_zkwh.get().astype(np.float64)
+    z_cool_kwh = g_zcool_kwh.get().astype(np.float64)
     wu_days = g_wudays.get().astype(np.int32)
     z_temp = g_ztemp.get() if record_zone_temp else None
 
@@ -1216,4 +1245,7 @@ def run_general_cuda(
         zone_mean_air_temp_c=z_temp,
         gpu_s=gpu_s,
         max_launch_s=max_launch,
+        hourly_cooling_j=hr_cool_j,
+        annual_cooling_kwh=ann_cool_kwh,
+        zone_annual_cool_kwh=z_cool_kwh,
     )

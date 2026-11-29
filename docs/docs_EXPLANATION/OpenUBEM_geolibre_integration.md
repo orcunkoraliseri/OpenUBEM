@@ -2,7 +2,7 @@
 
 **What this document is:** a conceptual and practical guide to OpenUBEM's opt-in **GeoLibre** companion layer (`openubem/viz/geolibre_export.py` and `scripts/export_geolibre_project.py`). It explains *why* GeoLibre sits alongside OpenUBEM's offline 3D viewers rather than replacing them, how provenance and Stage 6 caveats are preserved inside GIS workspaces, and how to use GeoLibre for browser and Jupyter district QA.
 
-For CLI flags, schema details, and test metrics, see the active implementation hub: [`docs/docs_ACTIVE/GeoLibre/README_geolibre_implementation.md`](../docs_ACTIVE/GeoLibre/README_geolibre_implementation.md).
+For CLI flags, schema details, and test metrics, see the archived implementation hub: [`docs/docs_DONE/VISUALS/3D-visualization/GeoLibre/README_geolibre_implementation.md`](../docs_DONE/VISUALS/3D-visualization/GeoLibre/README_geolibre_implementation.md).
 
 ---
 
@@ -15,9 +15,9 @@ OpenUBEM produces physics-grounded urban building energy models (Stages 1–5) a
 2. **Dwelling-Level Architectural Audit (`generate_eu_3d_viewers.py`):**
    Reads EnergyPlus `.idf` zones directly so users can click any building and inspect storey-by-storey dwelling/core partitions.
 3. **Photorealistic Street Context (`gmaps_web_export.py`):**
-   Exports WGS 84 footprints onto Google Maps `<gmp-map-3d>` Photorealistic 3D Tiles when the user supplies a Google Maps API key at runtime.
-4. **Interactive GIS Exploration & Spatial SQL (`geolibre_export.py` — New):**
-   Bridges OpenUBEM artifacts into **GeoLibre** (`opengeos/GeoLibre`, MIT-licensed), providing MapLibre 2.5D building extrusions, graduated EUI/UTCI choropleths, click/hover popups, bookmarks, Story Map tours, in-browser **DuckDB-WASM Spatial SQL**, and two-way Jupyter notebook synchronization (`geolibre.Map`)—with **zero API keys required**.
+   Exports WGS 84 footprints onto Google Maps `<gmp-map-3d>` Photorealistic 3D Tiles when the user supplies a Google Maps API key at runtime (offline-tested companion; see [`docs/docs_DONE/GMaps/PROMPT_MANAGER_gmaps_handoff.md`](../docs_DONE/GMaps/PROMPT_MANAGER_gmaps_handoff.md)).
+4. **Interactive GIS Exploration & Spatial SQL (`geolibre_export.py`):**
+   Bridges OpenUBEM artifacts into **GeoLibre** (`opengeos/GeoLibre`, MIT-licensed), providing MapLibre 2.5D building extrusions, graduated EUI/UTCI choropleths, click/hover popups, bookmarks, Story Map tours, in-browser **DuckDB-WASM Spatial SQL**, and two-way Jupyter notebook synchronization (`geolibre.Map`)—with **zero API keys required** (and compatible with GeoTIFF/vector Stage 6 overlays, including cached Copernicus CDSE rasters).
 
 > **Design boundary:** GeoLibre visualizes 2.5D footprints, multi-layer GeoJSON/vector/raster overlays, and tabular attributes. It does **not** parse CityJSON LOD3 openings or EnergyPlus IDF dwelling floor plans, so it complements—and never replaces—`viewer_export.py` and `generate_eu_3d_viewers.py`.
 

@@ -31,6 +31,10 @@ documents were moved and, in a few cases, renamed. Use this table to resolve any
 | `docs/docs_ACTIVE/openings/` *(archived 2026-10-08, nothing renamed; 181 files swept, 14 other `docs_DONE/` files left as standing exclusion)* | `docs/docs_DONE/openings/` |
 | `docs/docs_ACTIVE/GPU_based_compute/` *(archived 2026-11-27, nothing renamed — M0–M8 + auto-fastest dispatch complete)* | `docs/docs_DONE/SETUP/GPU_based_compute/` |
 | `docs/docs_ACTIVE/Rust_migration/` *(archived 2026-11-27, nothing renamed — `T01`–`T19` + `CP-0`–`CP-5` complete)* | `docs/docs_DONE/SETUP/Rust_migration/` |
+| `docs/docs_ACTIVE/GeoLibre/` *(archived, nothing renamed)* | `docs/docs_DONE/VISUALS/3D-visualization/GeoLibre/` |
+| `docs/docs_ACTIVE/GMaps/` *(archived 2026-11-28, nothing renamed — offline-verified, integrated into `CLAUDE.md`, `README.md`, `docs_EXPLANATION/`)* | `docs/docs_DONE/GMaps/` |
+| `docs/docs_ACTIVE/CDSE_access/` *(archived 2026-11-28, nothing renamed — quotas & Stage-6 EO scope integrated into `CLAUDE.md`, `README.md`, `docs_EXPLANATION/`)* | `docs/docs_DONE/CDSE_access/` |
+| `docs/docs_ACTIVE/kaggleFree/` *(archived 2026-11-28, nothing renamed — cloud GPU/TPU/AI quotas & guardrails integrated into `CLAUDE.md`, `README.md`, `docs_EXPLANATION/`)* | `docs/docs_DONE/kaggleFree/` |
 
 🔒 **Added 2026-08-20 — a rotation, and then a move. Both, in that order.**
 Book I was **closed** at 8,246 lines and the live register became

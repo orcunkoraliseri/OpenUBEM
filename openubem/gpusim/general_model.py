@@ -102,6 +102,7 @@ GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
         "SCHEDULE:FILE",
         "OTHEREQUIPMENT",
         "ELECTRICEQUIPMENT",
+        "GASEQUIPMENT",
         "LIGHTS",
         "PEOPLE",
         "ZONEVENTILATION:DESIGNFLOWRATE",
@@ -133,7 +134,9 @@ def _field(obj: ParsedIdfObject, index: int, default: str = "") -> str:
 
 def _float_field(obj: ParsedIdfObject, index: int, default: float = 0.0) -> float:
     raw = _field(obj, index, "")
-    return float(raw) if raw else default
+    if not raw or raw.casefold() in ("autocalculate", "autosize"):
+        return default
+    return float(raw)
 
 
 def check_general_subset(idf_text: str) -> tuple[str | None, SubsetCheckResult]:
@@ -387,6 +390,11 @@ class GeneralBatch:
     surf_dif_sky_shdg: np.ndarray      # [S] float32
     surf_sunlit_u8: np.ndarray         # [S, 8760] uint8 (or [1, 1] dummy if has_shading==0)
 
+    # Hourly per-building internal equipment & lighting power [B, 8760] W (optional)
+    bldg_lights_w_hr: np.ndarray | None = None
+    bldg_equip_w_hr: np.ndarray | None = None
+    bldg_gas_equip_w_hr: np.ndarray | None = None
+
 
 def _resolve_hourly_schedule(
     sched_name: str,
@@ -583,6 +591,9 @@ def _compile_one_general_building(
     for fen in by_type.get("FENESTRATIONSURFACE:DETAILED", []):
         fens_by_host.setdefault(_field(fen, 3).casefold(), []).append(fen)
 
+    # Cache glazing optics per glass material key (avoids thousands of redundant calls)
+    win_optics_cache: dict[str, tuple[float, float, float, float, float]] = {}
+
     # Build surfaces grouped per zone
     for surf in by_type.get("BUILDINGSURFACE:DETAILED", []):
         sname = _field(surf, 0).upper()
@@ -650,7 +661,12 @@ def _compile_one_general_building(
         vf_sky = 0.5 * (1.0 + cos_t)
         air_sky = math.sqrt(max(0.0, vf_sky))
         cen = _polygon_centroid(verts, gross_area)
-        height = float(np.linalg.norm(verts[1] - verts[0]))
+        dv0 = verts[1] - verts[0]
+        height = math.sqrt(
+            float(dv0[0]) * float(dv0[0])
+            + float(dv0[1]) * float(dv0[1])
+            + float(dv0[2]) * float(dv0[2])
+        )
 
         zdata["cen_accum"] += np.asarray(cen, dtype=np.float64) * gross_area
         zdata["gross_area_sum"] += gross_area
@@ -677,16 +693,31 @@ def _compile_one_general_building(
             f_vfsky = 0.5 * (1.0 + fcos)
             f_airsky = math.sqrt(max(0.0, f_vfsky))
             fcen = _polygon_centroid(fverts, farea)
-            fheight = float(np.linalg.norm(fverts[1] - fverts[0]))
+            fdv0 = fverts[1] - fverts[0]
+            fheight = math.sqrt(
+                float(fdv0[0]) * float(fdv0[0])
+                + float(fdv0[1]) * float(fdv0[1])
+                + float(fdv0[2]) * float(fdv0[2])
+            )
             sub_area += farea
 
             if ftype == "window":
                 g_key = cons_layers[fcons_key][0]
-                fu, fshgc = glass_map[g_key]
-                fscon = float(simple_glazing_layer_conductance(fu, xp=np))
-                t_n, _, a_n = simple_glazing_normal_optics(fu, fshgc)
-                t_norm = float(t_n)
-                a_norm = float(a_n)
+                win_tuple = win_optics_cache.get(g_key)
+                if win_tuple is None:
+                    fu, fshgc = glass_map[g_key]
+                    fscon = float(simple_glazing_layer_conductance(fu, xp=np))
+                    t_n, _, a_n = simple_glazing_normal_optics(fu, fshgc)
+                    t_norm = float(t_n)
+                    a_norm = float(a_n)
+                    win_tuple = (
+                        fscon,
+                        t_norm,
+                        a_norm,
+                        0.887 * t_norm,
+                        0.946 * a_norm,
+                    )
+                    win_optics_cache[g_key] = win_tuple
                 sub_recs.append(
                     {
                         "name": fname,
@@ -715,7 +746,7 @@ def _compile_one_general_building(
                         "vf_ground_ir": 0.5 * (1.0 - fcos),
                         "air_sky_split": f_airsky,
                         "osc": (0.0, 0.0, 0.0, 0.0),
-                        "win": (fscon, t_norm, a_norm, 0.887 * t_norm, 0.946 * a_norm),
+                        "win": win_tuple,
                         "modal": None,
                     }
                 )
@@ -848,6 +879,9 @@ def _compile_one_general_building(
         zd["gain_conv_hr"] = np.zeros(8760, dtype=np.float64)
         zd["gain_rad_hr"] = np.zeros(8760, dtype=np.float64)
         zd["vent_flow_hr"] = np.zeros(8760, dtype=np.float64)
+        zd["lights_w_hr"] = np.zeros(8760, dtype=np.float64)
+        zd["equip_w_hr"] = np.zeros(8760, dtype=np.float64)
+        zd["gas_equip_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["has_hvac"] = 0
         zd["has_cooling"] = 0
         zd["heat_sp_hr"] = np.full(8760, -100.0, dtype=np.float64)
@@ -855,8 +889,19 @@ def _compile_one_general_building(
         zd["max_heat_supply_t"] = 50.0
         zd["min_cool_supply_t"] = 13.0
 
-    # Internal gains: OtherEquipment, ElectricEquipment, Lights, People
-    def _add_equip_gain(obj: ParsedIdfObject, zone_f: int, sch_f: int, meth_f: int, lvl_f: int, wpa_f: int, lat_f: int, rad_f: int, lost_f: int) -> None:
+    # Internal gains: OtherEquipment, ElectricEquipment, GasEquipment, Lights, People
+    def _add_equip_gain(
+        obj: ParsedIdfObject,
+        zone_f: int,
+        sch_f: int,
+        meth_f: int,
+        lvl_f: int,
+        wpa_f: int,
+        lat_f: int,
+        rad_f: int,
+        lost_f: int,
+        out_key: str | None = None,
+    ) -> None:
         zkey = _field(obj, zone_f).casefold()
         if zkey not in zone_key_to_local:
             return
@@ -878,11 +923,15 @@ def _compile_one_general_building(
         q_tot = design_w * sched
         zd["gain_conv_hr"] += q_tot * f_conv
         zd["gain_rad_hr"] += q_tot * f_rad
+        if out_key is not None:
+            zd[out_key] += q_tot
 
     for eq in by_type.get("OTHEREQUIPMENT", []):
         _add_equip_gain(eq, 2, 3, 4, 5, 6, 8, 9, 10)
     for eq in by_type.get("ELECTRICEQUIPMENT", []):
-        _add_equip_gain(eq, 1, 2, 3, 4, 5, 7, 8, 9)
+        _add_equip_gain(eq, 1, 2, 3, 4, 5, 7, 8, 9, out_key="equip_w_hr")
+    for eq in by_type.get("GASEQUIPMENT", []):
+        _add_equip_gain(eq, 1, 2, 3, 4, 5, 7, 8, 9, out_key="gas_equip_w_hr")
     for lt in by_type.get("LIGHTS", []):
         # Lights: Name(0), Zone(1), Sched(2), Method(3), Level(4), W/area(5), W/pers(6), ReturnAirFrac(7), FracRad(8), FracVis(9)
         zkey = _field(lt, 1).casefold()
@@ -904,6 +953,7 @@ def _compile_one_general_building(
         q_tot = design_w * sched
         zd["gain_conv_hr"] += q_tot * f_conv
         zd["gain_rad_hr"] += q_tot * f_rad
+        zd["lights_w_hr"] += q_tot
 
     for ppl in by_type.get("PEOPLE", []):
         zkey = _field(ppl, 1).casefold()
@@ -948,6 +998,20 @@ def _compile_one_general_building(
             flow = _float_field(obj, 4, 0.0)
         elif meth == "flow/area":
             flow = _float_field(obj, 5, 0.0) * zd["floor_area"]
+        elif meth == "flow/exteriorwallarea":
+            ext_wall_area = sum(
+                s["area"]
+                for s in zd["surfaces"]
+                if s["boundary"] == BOUND_OUTDOORS and s["surf_class"] == SURF_WALL
+            )
+            flow = _float_field(obj, 6, 0.0) * ext_wall_area
+        elif meth == "flow/exteriorarea":
+            ext_area = sum(
+                s["area"]
+                for s in zd["surfaces"]
+                if s["boundary"] in (BOUND_OUTDOORS, BOUND_WINDOW, BOUND_DOOR)
+            )
+            flow = _float_field(obj, 6, 0.0) * ext_area
         else:
             flow = 0.0
         zd["vent_flow_hr"] += flow * sched
@@ -1155,6 +1219,9 @@ def pack_compiled_general_buildings(
     zone_floor_area_sw = np.zeros(z_total, dtype=np.float32)
     zone_floor_alpha_eff = np.zeros(z_total, dtype=np.float32)
     zone_total_eps_area = np.zeros(z_total, dtype=np.float32)
+    bldg_lights_w_hr = np.zeros((n_bldg, 8760), dtype=np.float32)
+    bldg_equip_w_hr = np.zeros((n_bldg, 8760), dtype=np.float32)
+    bldg_gas_equip_w_hr = np.zeros((n_bldg, 8760), dtype=np.float32)
 
     surf_zone_idx = np.zeros(s_total, dtype=np.int32)
     surf_class = np.zeros(s_total, dtype=np.int32)
@@ -1210,7 +1277,10 @@ def pack_compiled_general_buildings(
     surf_m_so = np.zeros((s_total, MAX_MODES), dtype=np.float32)
     surf_m_si = np.zeros((s_total, MAX_MODES), dtype=np.float32)
 
-    any_shading = any(item["sunlit_hr"] is not None for item in compiled)
+    any_shading = any(
+        item.get("sunlit_u8") is not None or item.get("sunlit_hr") is not None
+        for item in compiled
+    )
     surf_dif_sky_shdg = np.ones(s_total, dtype=np.float32)
     surf_sunlit_u8 = (
         np.full((s_total, 8760), 255, dtype=np.uint8)
@@ -1254,6 +1324,9 @@ def pack_compiled_general_buildings(
             zone_gain_conv_hr[zi] = zd["gain_conv_hr"].astype(np.float32)
             zone_gain_rad_hr[zi] = zd["gain_rad_hr"].astype(np.float32)
             zone_vent_flow_hr[zi] = zd["vent_flow_hr"].astype(np.float32)
+            bldg_lights_w_hr[bi] += zd["lights_w_hr"].astype(np.float32)
+            bldg_equip_w_hr[bi] += zd["equip_w_hr"].astype(np.float32)
+            bldg_gas_equip_w_hr[bi] += zd["gas_equip_w_hr"].astype(np.float32)
 
             surfs = zd["surfaces"]
             n_sz = len(surfs)
@@ -1335,15 +1408,15 @@ def pack_compiled_general_buildings(
                     surf_lag_io[si] = mc.lag_io
                     surf_lag_ii[si] = mc.lag_ii
                     if k_m > 0:
-                        surf_m_decay[si, :k_m] = mc.decay.astype(np.float32)
-                        surf_m_gno[si, :k_m] = mc.g_new_out.astype(np.float32)
-                        surf_m_gni[si, :k_m] = mc.g_new_in.astype(np.float32)
-                        surf_m_goo[si, :k_m] = mc.g_old_out.astype(np.float32)
-                        surf_m_goi[si, :k_m] = mc.g_old_in.astype(np.float32)
-                        surf_m_co[si, :k_m] = mc.c_out.astype(np.float32)
-                        surf_m_ci[si, :k_m] = mc.c_in.astype(np.float32)
-                        surf_m_so[si, :k_m] = mc.steady_out.astype(np.float32)
-                        surf_m_si[si, :k_m] = mc.steady_in.astype(np.float32)
+                        surf_m_decay[si, :k_m] = mc.decay
+                        surf_m_gno[si, :k_m] = mc.g_new_out
+                        surf_m_gni[si, :k_m] = mc.g_new_in
+                        surf_m_goo[si, :k_m] = mc.g_old_out
+                        surf_m_goi[si, :k_m] = mc.g_old_in
+                        surf_m_co[si, :k_m] = mc.c_out
+                        surf_m_ci[si, :k_m] = mc.c_in
+                        surf_m_so[si, :k_m] = mc.steady_out
+                        surf_m_si[si, :k_m] = mc.steady_in
 
                 tot_ea += s["area"] * s["eps_in"]
                 if s["boundary"] == BOUND_WINDOW:
@@ -1362,15 +1435,23 @@ def pack_compiled_general_buildings(
                     orig_vf_sky = s["vf_sky_ir"]
                     surf_vf_sky_ir[si] = orig_vf_sky * d_sky
                     surf_vf_ground_ir[si] = s["vf_ground_ir"] + orig_vf_sky * (1.0 - d_sky)
-                if any_shading and item["sunlit_hr"] is not None:
-                    q = np.clip(np.round(item["sunlit_hr"][:, bldg_s_local] * 255.0), 0, 255).astype(np.uint8)
-                    surf_sunlit_u8[si] = q
                 bldg_s_local += 1
 
             zone_total_op_aa[zi] = float(op_aa + win_loss)
             zone_floor_area_sw[zi] = float(flr_a)
             zone_floor_alpha_eff[zi] = float(flr_aa / flr_a) if flr_a > 1.0e-6 else 0.7
             zone_total_eps_area[zi] = float(max(tot_ea, 1.0e-6))
+
+        if any_shading:
+            bldg_s0 = int(surf_offset[bi])
+            bldg_s1 = int(surf_offset[bi + 1])
+            pre_u8 = item.get("sunlit_u8")
+            if pre_u8 is not None:
+                surf_sunlit_u8[bldg_s0:bldg_s1] = pre_u8
+            elif item.get("sunlit_hr") is not None:
+                surf_sunlit_u8[bldg_s0:bldg_s1] = np.clip(
+                    np.round(item["sunlit_hr"].T * 255.0), 0.0, 255.0
+                ).astype(np.uint8)
 
         # Resolve interzone Surface partner indices
         for si, pname in bldg_partner_requests:
@@ -1481,4 +1562,7 @@ def pack_compiled_general_buildings(
         has_shading=1 if any_shading else 0,
         surf_dif_sky_shdg=surf_dif_sky_shdg,
         surf_sunlit_u8=surf_sunlit_u8,
+        bldg_lights_w_hr=bldg_lights_w_hr,
+        bldg_equip_w_hr=bldg_equip_w_hr,
+        bldg_gas_equip_w_hr=bldg_gas_equip_w_hr,
     )

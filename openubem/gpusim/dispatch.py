@@ -348,6 +348,13 @@ def select_optimal_shading_backend(
         RuntimeError: If an explicitly requested GPU backend is unavailable.
     """
     req = _normalize_device(requested_device)
+    if (
+        profile is None
+        and req in ("auto", "cpu")
+        and get_gpusim_rust_mode() != "off"
+        and is_gpusim_rust_available()
+    ):
+        return "cpu_rust"
     prof = probe_hardware() if profile is None else profile
 
     if req == "cpu":

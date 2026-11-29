@@ -25,10 +25,11 @@ Each building is assigned an archetype, resolved into multi-dwelling thermal zon
 ## Key Highlights
 
 - **Pure Physics, Zero Fitted Multipliers**: Every reported kWh originates from native EnergyPlus meters across 10 HVAC system families (central VAV, hydronic fan coils, heat pumps, etc.). No regression shortcuts.
+- **GPU & Rust Hardware Acceleration**: Auto-fastest cross-platform execution via native `openubem.gpusim` thermal kernels (NVIDIA CUDA / Apple Metal MPS) and an 8-crate Rust core (`_openubem_rust`), failing closed to EnergyPlus 23.1 with automatic 5% spot-checks — with **Google Colab GPUs/TPUs (Google AI Ultra)** as the primary cloud accelerator route and optional Kaggle free GPU/TPU validation.
 - **True Footprint Geometry & Context Shading**: Buildings are extruded from real footprint polygons (not simplified shoebox proxies) with full 360° solar obstructions and adiabatic shared party walls within 20 m.
 - **Dwelling-Level Ruled Stratification**: Automatically divides residential floor plates into individual dwelling zones (apartments) with unconditioned stair cores and corridor spines.
 - **Global & European Archetype Support**: Out-of-the-box support for US archetypes (DOE/ASHRAE 90.1) and European building stocks (TABULA/EPISCOPE + ERA5 reanalysis weather).
-- **Interactive 3D Digital Twins**: Zero-dependency WebGL/HTML5 3D neighbourhood viewers for exploring building heights, construction eras, and simulated heating EUI.
+- **Interactive 3D Digital Twins & Opt-In Mapping Ecosystem**: Zero-dependency offline WebGL/HTML5 3D viewers, companion zero-API-key **GeoLibre** GIS workspaces (with DuckDB-WASM Spatial SQL), opt-in **Google Maps Platform** connectors (Solar DSM/canopy, Places, BigQuery scouting, 240 h Weather forecast, ambient AQI, `<gmp-map-3d>` 3D companion), and planned opt-in **Copernicus CDSE** Earth Observation context for Stage 6 microclimate.
 - **Auditable Data Provenance**: Every input field carries an explicit data provenance token (`observed`, `imputed`, or `standard_default`).
 
 ---
@@ -166,6 +167,43 @@ m = create_geolibre_map("openubem/outputs/eu02/ES-MAD-BERRUGUETE")
 m
 ```
 
+### Opt-in Google Maps Platform Extensions & 3D Companion
+
+All Google Maps Platform integrations are **strictly opt-in and default-OFF** (`FUSION_SOURCES_BY_TARGET = {}`), with SHA-256 disk caching (`~/.openubem/gmaps`, credentials excluded from cache keys) and deterministic `offline=True` replay:
+
+- **Stage 2 Semantic Fusion (`openubem/semantic/gmaps_fusion.py`)**: Opt-in `gmaps_solar` (DSM−DEM height & roof-pitch `> 5°`), `gmaps_places` (active POIs; never overwrites observed OSM classes), and `gmaps_svi` (BigQuery Street View & Places Insights via `@param`-parameterized scouting).
+- **Stage 6 Forecast, Canopy & Ambient AQI (`scripts/run_step6_gmaps_forecast.py`)**: Up to 240 h hourly forecast meteorology (`window_mode="forecast"`), Solar-derived canopy `CDSM`/`TDSM`, and macro-scale ambient AQI context (`06_mc_risk_alerts.json`, explicitly tagged `GMAPS_AIR_QUALITY_AMBIENT_NOT_DISPERSED` — regional context, not street-canyon dispersion).
+- **Online `<gmp-map-3d>` Companion (`scripts/export_gmaps_3d_companion.py`)**: Exports WGS 84 footprints, source manifest, a standalone Photorealistic 3D Tiles HTML app (`companion_3d_app.html`), and an AI Studio prompt without modifying the offline `viewer_export.py` pipeline.
+
+---
+
+## Compute Acceleration, Cloud GPU/TPU & Earth Observation Resources
+
+OpenUBEM pairs local/HPC execution with optional free cloud compute and open Earth Observation resources while keeping default Stage 1–5 EnergyPlus runs offline-reproducible:
+
+| Resource | Role in OpenUBEM | Status & Guardrails |
+|---|---|---|
+| **Local `gpusim` + Rust (`_openubem_rust`)** | Auto-fastest backend dispatch (`OPENUBEM_SIM_ENGINE="auto"`) across `cpu_rust`, NVIDIA CUDA, and Apple Metal MPS, failing closed to EnergyPlus 23.1 (+ 5% spot-checks) | Active by default for routine CPU development, preprocessing, GIS parsing, and unit tests; pure-Python & EnergyPlus fallbacks preserved |
+| **Google Colab GPUs/TPUs (`Google AI Ultra`, `2,000` compute units/mo)** | Primary cloud accelerator for GPU/TPU workloads: surrogate model training, neural network inference, large-scale parametric batch simulations, solar/radiation ray-tracing acceleration, and heavy parallelized calibration | Mandatory route for GPU/TPU tasks (do not run heavy GPU/TPU workloads locally); default to **T4 / L4**, reserve **A100 / H100 / TPU** for heavy sweeps; mandatory teardown after artifact sync |
+| **HPC SLURM (`sbatch --array`)** | Large-city EnergyPlus fleet campaigns (`10,000+` buildings) and multi-GPU batch runs | Primary engine for large CPU/EnergyPlus arrays |
+| **Kaggle Free Cloud (`GPU T4 x2` / `TPU v5e-8` / AI Models)** | `GPU T4 x2` (`30 hrs/wk`, `32 GB` VRAM) for Linux `x86_64` CUDA testing & `openubem.gpusim` parity/crossover benchmarks; `TPU v5e-8` (`20 hrs/wk`) for isolated experimental `PyTorch/XLA` or `JAX` dense-matrix sweeps; AI Models (`$10/d`, `$100/mo`) strictly for report/eval-only synthetic QA | Opt-in, non-default; open/synthetic data only; tokens stored outside repo (`~/.kaggle/access_token` / `KAGGLE_API_TOKEN`); never replaces EnergyPlus kWh meters or HPC CPU arrays |
+| **Copernicus Data Space Ecosystem (`CDSE`, `General Public`)** | Planned opt-in Stage 6 microclimate context via `openEO` / hosted JupyterLab (`10,000` credits/mo, `10 GB` `mystorage/`): `SENTINEL2_L2A` (`10 m` albedo/NDVI/NDBI), `SENTINEL3_SLSTR_L2_LST` (`1 km` report-only UHI/LST cross-check), `ESA_WORLDCOVER_10M_2021_V2` (`10 m`), `COPERNICUS_30` (`30 m`) | Available account; connector planned (default-OFF, offline-cached GeoTIFFs); **zero `<3 m` VHR imagery** — never used for building footprints, heights, or WWR |
+
+### Compute & Accelerator Guidelines
+
+- **Default Local Execution (CPU):** Run routine development, UBEM preprocessing, geometry/GIS parsing, lightweight EnergyPlus orchestration, and unit tests locally on CPU.
+- **Mandatory Google Cloud Accelerator Routing (GPU/TPU):** Whenever a task requires GPU or TPU acceleration (surrogate model training, neural network inference, large-scale parametric batch simulations, solar/radiation ray-tracing acceleration, or heavy parallelized calibration), **do not run it on local CPU/GPU**. Route execution to **Google Colab GPUs/TPUs** via our **Google AI Ultra** subscription (`2,000` monthly compute units).
+- **Execution Methods in Antigravity:**
+  - **Interactive Analysis & Prototyping (`.ipynb`):** Attach a GPU/TPU runtime directly in Antigravity via the official **Google Colab extension** (`Select Kernel > Colab`).
+  - **Automated Scripts & Agent Runs (`.py`):** Use **`google-colab-cli`** (`colab run` / `colab exec`) or the **Antigravity Colab skill (`colab-mcp`)** to launch a headless Colab GPU/TPU instance, run the script, sync output artifacts back to the local `openUBEM` workspace, and automatically terminate the runtime.
+- **Hardware Tier Selection:**
+  - **T4 / L4 GPU (default):** Use for surrogate model training, inference, and moderate parallel workloads to conserve monthly compute units.
+  - **A100 / H100 GPU or TPU:** Reserve strictly for heavy training runs or large-scale urban sensitivity/calibration sweeps.
+- **Strict Resource Hygiene:**
+  - Verify GPU/TPU allocation at runtime start (`nvidia-smi` or PyTorch/JAX device checks).
+  - **Mandatory Teardown:** Explicitly terminate the Colab runtime immediately after job completion and artifact retrieval (`Colab: Remove Server` or CLI auto-termination) to prevent idle compute-unit drain.
+  - Keep sensitive credentials and local-only raw datasets out of remote Colab environments unless explicitly sanitized and required.
+
 ---
 
 ## Validation & Empirical Grounding
@@ -186,12 +224,20 @@ The model is systematically validated against empirical benchmarks:
 > 👉 **[Full Technical Reference & Architecture Manual (v1)](docs/docs_ACTIVE/README_progress/README_v1.md)**
 
 Other essential resources:
+- [OpenUBEM Fundamentals](docs/docs_EXPLANATION/OpenUBEM_fundamentals.md): Plain-language pipeline, `gpusim`/Rust acceleration, 3D viewers, and Stage 6 overview.
+- [Inputs & External Connectors Reference](docs/docs_EXPLANATION/OpenUBEM_inputs_reference.md): Bundled datasets, runtime flags, Google Maps Platform, Kaggle compute targets, and Copernicus CDSE scope.
+- [Outdoor Microclimate & Earth Observation Reference](docs/docs_EXPLANATION/OpenUBEM_outdoor_analysis_reference.md): Stage 6 UTCI physics, forecast/AQI extensions, and planned CDSE EO context.
+- [Missing-Input Imputation Methods](docs/docs_EXPLANATION/OpenUBEM_imputation_methods.md): Four-tier imputation cascade, fusion adapters, and variance-collapse analysis.
 - [European & International Project Hub](docs/docs_ACTIVE/europeanLocations/BRIEF_european_locations_v5.md): Comprehensive methodology for European locations.
 - [Graphical Abstract Image Prompts](docs/docs_ACTIVE/README_progress/prompt_graphical_abstract_3d.md): Full prompt suite (§2.1, §2.2, §2.3) for generating OpenUBEM imagery.
 - [Graphic Summary Prompt Styles Guide](docs/docs_EXPLANATION/OpenUBEM_graphic_summary_prompt_styles.md): General principles for scientific illustration in UBEM.
 - [Dwelling Layout Rules](docs/docs_ACTIVE/europeanLocations/rules/): Architectural subdivision specifications.
-- [GeoLibre Implementation & CLI Hub](docs/docs_ACTIVE/GeoLibre/README_geolibre_implementation.md): Architecture, CLI options, spatial SQL recipes, and district verification for the GeoLibre companion.
+- [GeoLibre Implementation & CLI Hub](docs/docs_DONE/VISUALS/3D-visualization/GeoLibre/README_geolibre_implementation.md): Architecture, CLI options, spatial SQL recipes, and district verification for the GeoLibre companion.
 - [GeoLibre Integration Guide](docs/docs_EXPLANATION/OpenUBEM_geolibre_integration.md): Design boundaries, provenance caveats, and Jupyter exploration guide.
+- [Google Maps Platform Integration Brief](docs/docs_DONE/GMaps/PROMPT_MANAGER_gmaps_handoff.md): Opt-in Solar, Places, BigQuery, Weather, AQI, and `<gmp-map-3d>` architecture and verification record.
+- [Copernicus CDSE Stage-6 EO Integration Brief](docs/docs_DONE/CDSE_access/PROMPT_CDSE_OpenUBEM_Integration.md): Verified `General Public` quotas, collection scope, and cloud-to-offline Stage 6 workflow.
+- [Compute & Accelerator Routing Policy (Google Colab / Google AI Ultra)](docs/docs_ACTIVE/gpu_tpu/antigravity_prompt_for_openubem_compute_routing.md): Default local CPU vs. mandatory Google Colab GPU/TPU routing, tier selection, and teardown hygiene.
+- [Kaggle Free GPU/TPU/AI Integration Brief](docs/docs_DONE/kaggleFree/PROMPT_Kaggle_Free_GPU_TPU_AI_OpenUBEM.md): Verified `T4 x2` / `TPU v5e-8` / AI Models fit matrix and security guardrails.
 
 ---
 

@@ -432,6 +432,19 @@ an optional forecast path wired through `scripts/run_step6_gmaps_forecast.py`:
   and `06_mc_summary.gpkg`. Values are explicitly tagged `GMAPS_AIR_QUALITY_AMBIENT_NOT_DISPERSED` —
   they provide macro-scale ambient background context, **not** street-canyon pollutant dispersion.
 
+### 3.7 Available opt-in Earth Observation context — Copernicus Data Space Ecosystem (CDSE)
+
+**Status:** 📋 **Available account & openEO/JupyterLab resource (`General Public` tier) — connector not yet built.** Any future Stage 6 helper will be strictly opt-in, default-OFF, and backed by locally cached GeoTIFF/Parquet summaries with deterministic `offline=True` test replay (`docs/docs_DONE/CDSE_access/PROMPT_CDSE_OpenUBEM_Integration.md`).
+
+| CDSE Collection | Native resolution | Legitimate Stage 6 role | Hard boundary |
+|---|---|---|---|
+| `SENTINEL2_L2A` | `10–20 m` (with `SCL` cloud mask) | District broadband surface albedo proxy, NDVI green/cooling fraction, and NDBI impervious built-up fraction as an optional land-surface parameterization layer (directly targets `T_grd`'s surface-material uncertainty in §3.4) | Too coarse for individual walls, roofs, or WWR; use local orthophotos if sub-meter albedo is required |
+| `SENTINEL3_SLSTR_L2_LST` | `1 km` thermal infrared | Cloud-screened urban-vs-rural Land Surface Temperature (`LST`) radiative cross-check / UHI intensity spatial benchmark alongside simulated `06_mc_*` outputs | **Strictly report-only** — never feeds Stage 1–5 EnergyPlus inputs, and `1 km` surface `LST` is not a substitute for `1.1 m` pedestrian `UTCI` field validation |
+| `ESA_WORLDCOVER_10M_2021_V2` & `COPERNICUS_30` | `10 m` land cover / `30 m` DEM | Open global tree/grass/water/impervious surface priors and terrain elevation context where municipal CAD/LiDAR or funded GMaps Solar canopy rasters are unavailable | Rough district priors only; does not replace municipal tree cadastres or LiDAR `CDSM`/`TDSM` |
+
+- **Critical physical scope rule:** CDSE `General Public` includes **zero commercial `<3 m` VHR Contributing Missions (`CCM`) imagery**. Never use `10 m` / `1 km` Sentinel rasters to infer building footprints, building heights, DSM massing, roof pitch, or WWR.
+- **Two-stage cloud → offline workflow:** Prototype and export compact seasonal GeoTIFF composites inside hosted CDSE JupyterLab (`10 GB` persistent `mystorage/`, 30-day login retention; free monthly `General Public` quotas: `10,000` `openEO` credits, `10,000` Sentinel Hub PUs, `50,000` direct COG HTTP requests, `12 TB` rolling 30-day open download), then ingest the cached GeoTIFFs locally in OpenUBEM with `offline=True` replay and zero hardcoded credentials.
+
 ---
 
 ## 4. Population heat exposure metrics
@@ -520,7 +533,7 @@ exist yet. **Adding any one of them requires a manager-authored plan doc first**
 | **SET\*** — Standard Effective Temperature | ASHRAE two-node equivalent temperature | Bridges indoor (ASHRAE 55) and outdoor comfort reporting | Low marginal value once UTCI exists |
 | **WBGT** — Wet Bulb Globe Temperature | ISO 7243 occupational heat-stress index | It is what **occupational safety regulation** actually uses — outdoor labour, construction, sport | Needs globe temperature; derivable from `Tmrt` and wind |
 | **Pedestrian wind comfort** (Lawson / NEN 8100) | Exceedance-probability classes of gust speed for sitting / standing / walking | The other half of outdoor comfort: UTCI covers thermal, this covers mechanical (papers blowing, doors, discomfort) | Needs a **CFD or fast wind solver** — our log/morphometric profiles cannot resolve corner vortices or downdrafts |
-| **UHI intensity** | Urban-minus-rural air temperature, diurnal | Directly comparable to the urban-climate literature and to municipal targets | Needs a defensible rural reference; partially available from the `Ta` offset layer |
+| **UHI intensity** | Urban-minus-rural air temperature, diurnal | Directly comparable to the urban-climate literature and to municipal targets | Needs a defensible rural reference; partially available from the `Ta` offset layer. For a separate radiative surface-temperature cross-check (distinct from 1.1 m air-temperature UHI), `SENTINEL3_SLSTR_L2_LST` (`1 km`) is available via opt-in CDSE (§3.7, report-only) |
 | **Outdoor daylight / glare** | Illuminance and glare on public space | Relevant for plaza and facade design; reuses the same shortwave geometry | Needs a photometric, not radiometric, treatment |
 | **Air quality dispersion** | Pollutant concentration at street level | High policy value; couples to the same canopy flow | Street-canyon dispersion modeling remains unbuilt (needs emission inventories & a dispersion solver); opt-in macro-scale ambient AQI context is attached separately via `openubem/microclimate/gmaps_air_quality.py` (`GMAPS_AIR_QUALITY_AMBIENT_NOT_DISPERSED`, §3.6) |
 | **Outdoor acoustic comfort** | Street-level sound pressure | Completes the "outdoor liveability" picture | Entirely separate physics; no shared machinery |
@@ -576,6 +589,8 @@ The registry only stays useful if new entries arrive the same way. The sequence:
 | The underlying research (U01–U06) | `../docs_DONE/OUTDOOR/UTCI/DeepResearches/` — ⚠️ research input, not a spec |
 | The reference figures | `../docs_DONE/OUTDOOR/UTCI/1784462193210.jpg` (concept + scale), `…193769.jpg` (spatial field coupling) |
 | Building input parameters | [`OpenUBEM_inputs_reference.md`](OpenUBEM_inputs_reference.md) |
+| Opt-in Google Maps forecast, canopy & ambient AQI handoff (§3.6) | [`../docs_DONE/GMaps/PROMPT_MANAGER_gmaps_handoff.md`](../docs_DONE/GMaps/PROMPT_MANAGER_gmaps_handoff.md) |
+| Available Copernicus CDSE Stage-6 Earth Observation scope (§3.7) | [`../docs_DONE/CDSE_access/PROMPT_CDSE_OpenUBEM_Integration.md`](../docs_DONE/CDSE_access/PROMPT_CDSE_OpenUBEM_Integration.md) |
 | Current project status | [`../PROJECT_CHECKLIST.md`](../PROJECT_CHECKLIST.md) |
 
 ---
@@ -616,4 +631,5 @@ The literature this registry rests on. Cited here once so individual sections ca
 *OpenUBEM — outdoor analysis reference. A living registry: every new outdoor metric is recorded here
 first (§8). The plan docs remain the binding specification for how each one is built.
 Opened 2026-07-23 with UTCI as the first entry; opt-in Google Maps forecast, canopy & ambient
-AQI context (§3.6) documented 2026-11-13.*
+AQI context (§3.6) documented 2026-11-13; available Copernicus CDSE open Earth Observation scope
+(§3.7) documented 2026-11-28.*

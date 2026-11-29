@@ -4,7 +4,7 @@
 **Workspace Root:** `/Users/orcunkoraliseri/Desktop/OpenUBEM`  
 **Python Environment:** `/Users/orcunkoraliseri/Desktop/OpenUBEM/.venv/bin/python3` (`Python 3.11.4`, `pytest 9.2.0`, `geopandas 1.1.4`, `rasterio 1.4.1`, `shapely 2.2.0`, `osmnx 1.9.4`, `pvlib 0.16.1`, `pyarrow 26.0.1`, `scipy 1.17.1`, editable `openubem.pth`)  
 **Git HEAD at session close:** `27e110685` (`main`; GMaps modules, tests, and `docs/docs_EXPLANATION/` updates are currently uncommitted in the working tree)  
-**Target Directory:** `/Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/GMaps/`
+**Target Directory:** `/Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_DONE/GMaps/`
 
 ---
 
@@ -18,7 +18,7 @@ Workspace root: /Users/orcunkoraliseri/Desktop/OpenUBEM
 Python venv: /Users/orcunkoraliseri/Desktop/OpenUBEM/.venv/bin/python3
 
 Read the handoff document before making any edits or running live API calls:
-/Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/GMaps/PROMPT_MANAGER_gmaps_handoff.md
+/Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_DONE/GMaps/PROMPT_MANAGER_gmaps_handoff.md
 
 Current status as of 2026-11-13:
 1. All opt-in, default-OFF Google Maps Platform modules across acquisition, Stage 2 fusion, Stage 6 forecast/air-quality/canopy microclimate, 3D companion web export, CLI scripts, offline test suites, and `docs/docs_EXPLANATION/` updates are implemented on disk.
@@ -54,7 +54,7 @@ This arc integrates relevant Google Maps Platform capabilities (Acquisition, Sol
    - `openubem/semantic/building_classifier.py`
    - `openubem/viz/viewer_export.py` and `openubem/viz/basemap_raster.py`
    - `openubem/data/fixtures/fusion/`
-6. **Git performance rule:** Never run bare `git status` or `git diff` across the repo root. Always scope commands: `git status --porcelain -- openubem/ scripts/ tests/ docs/docs_EXPLANATION/ docs/docs_ACTIVE/GMaps/`.
+6. **Git performance rule:** Never run bare `git status` or `git diff` across the repo root. Always scope commands: `git status --porcelain -- openubem/ scripts/ tests/ docs/docs_EXPLANATION/ docs/docs_DONE/GMaps/`.
 
 ---
 
