@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Status-Validated-brightgreen?style=flat-square" alt="Validation" />
 </p>
 
-Give OpenUBEM a neighbourhood (address, coordinate bounding box, or GIS footprint export) and it estimates the **annual energy consumption**, **hourly load profiles**, and **operational carbon emissions** of every building within it.
+Give OpenUBEM a neighbourhood (address, coordinate bounding box, or GIS footprint export) and it estimates the **annual energy consumption**, **hourly load profiles**, and **operational carbon emissions** of every building within it. OpenUBEM also anchors a unified urban energy and human-behavior research ecosystem with its private companion repository (owned and maintained by the same author, Orcun Koraliseri), **[GSSCanada (`occModeling`)](https://github.com/orcunkoraliseri/GSSCanada)**, extending pure-physics UBEM with empirical occupancy modeling, deep learning surrogates, and LLM/RLVR household schedule synthesis (with clean-room, data-free modules shared publicly in [`scripts/occupancy_ai/`](scripts/occupancy_ai/)).
 
 Each building is assigned an archetype, resolved into multi-dwelling thermal zones, extruded to true footprint geometry with 20 m context solar shading, and simulated through **whole-building EnergyPlus physics** — scaling from single urban blocks to city districts without requiring per-building private utility audits.
 
@@ -30,6 +30,7 @@ Each building is assigned an archetype, resolved into multi-dwelling thermal zon
 - **Dwelling-Level Ruled Stratification**: Automatically divides residential floor plates into individual dwelling zones (apartments) with unconditioned stair cores and corridor spines.
 - **Global & European Archetype Support**: Out-of-the-box support for US archetypes (DOE/ASHRAE 90.1) and European building stocks (TABULA/EPISCOPE + ERA5 reanalysis weather).
 - **Interactive 3D Digital Twins & Opt-In Mapping Ecosystem**: Zero-dependency offline WebGL/HTML5 3D viewers, companion zero-API-key **GeoLibre** GIS workspaces (with DuckDB-WASM Spatial SQL), opt-in **Google Maps Platform** connectors (Solar DSM/canopy, Places, BigQuery scouting, 240 h Weather forecast, ambient AQI, `<gmp-map-3d>` 3D companion), and planned opt-in **Copernicus CDSE** Earth Observation context for Stage 6 microclimate.
+- **Occupancy, Deep Learning Surrogates & LLM Synthesis (`GSSCanada` Companion)**: Couples OpenUBEM urban building stocks with the same-owner private companion [`GSSCanada`](https://github.com/orcunkoraliseri/GSSCanada) (kept private for statistical-agency microdata compliance) for empirical time-use occupancy injection, PyTorch TCN/ResNet/Transformer EnergyPlus surrogates, block-interleaved LLM household codecs (`SyncBlock-24`), physics-coupled RLVR reward-hacking defenses, and formal privacy auditing — with data-free runnable modules in [`scripts/occupancy_ai/`](scripts/occupancy_ai/).
 - **Auditable Data Provenance**: Every input field carries an explicit data provenance token (`observed`, `imputed`, or `standard_default`).
 
 ---
@@ -216,6 +217,69 @@ The model is systematically validated against empirical benchmarks:
 
 ---
 
+## Standards-Based Physics, UQ & Rust Accelerators (December 2026)
+
+Commit `4e5dd66b7` (`2026-12-15`) adds clean-room `Apache-2.0 OR MIT` modules grounded in published building-physics and uncertainty standards, with opt-in default-OFF hooks that keep Stage 1-5 EnergyPlus outputs byte-identical:
+
+- **Indoor Comfort & Mould Screening** (`openubem/comfort/`, `crates/openubem-microclimate/src/comfort.rs`): ISO 7730:2005 Annex D Fanger PMV/PPD, CIBSE TM52:2013 and BS EN 16798-1:2019 adaptive overheating, Viitanen & Ojanen (2007) VTT mould index, and BS EN ISO 13788 `f_Rsi` 2D corner screening (`include_hygrothermal=False` default).
+- **Pure-Rust CWBVH8 Urban Ray-Tracing** (`crates/openubem-shading/src/bvh.rs`, `crates/openubem-shading/src/env_raytrace.rs`, `openubem/microclimate/urban_raytrace.py`): BRE BR 209:2022 Vertical Sky Component (`MF=4`, 2,305 patches), 1-bounce Lambertian reflection (`MF=2`, 577 patches), and BS EN ISO 15927-3 Wind-Driven Rain obstruction, with transparent pure-NumPy fallback.
+- **Global SA/UQ & Fail-Closed GLUE Calibration** (`openubem/analysis/`): optimal Morris trajectories (Campolongo et al.), Owen-scrambled QMC Sobol (Saltelli/Jansen) on Sparse PCE (`LassoCV`) and Detrended ARD Matern-5/2 GP (`Q^2 >= 0.95` gate + PAWN fallback), exact Shapley (`2^K`) attribution, and fail-closed ASHRAE Guideline 14 GLUE hourly sensor calibration (`(n - p)` DOF, train/holdout stratification).
+- **Dynamic Carbon, Retrofits, Key-Free Weather & Offline Explorer** (`openubem/results/dynamic_carbon.py`, `openubem/scenarios/ashp_retrofit.py`, `openubem/scenarios/diff_check.py`, `openubem/acquisition/open_meteo_epw.py`, `openubem/microclimate/bem_handoff.py`, `openubem/simulation/cache_guard.py`, `openubem/viz/explorer_bundle.py`): dynamic hourly carbon intensity and winter evening peak (`16:00-19:00`), ASHP sizing (`15-25 L/kW` buffer, defrost/SPF checks) and IDF diff verification, key-free Open-Meteo/ERA5 EPW acquisition (BRL/Engerer split with `zenith > 85 deg` DNI cutoff, SHA-256 radiation-preserving morphing), SHA-256 simulation cache guard and `eplusout.err` size caps, and single-file gzip offline WCAG 2.2 AA explorer bundles.
+
+### Codebase Scale & Verified Benchmarks
+
+- **Codebase Scale:** `205` Python modules (`openubem/`) + `5` clean-room occupancy/AI bridge modules (`scripts/occupancy_ai/`), `8` Rust crates (`49` `.rs` files with PyO3 `abi3-py310` bindings and Rayon parallelism), `2,992` pytest functions across `258` test files, and `28` Rust unit tests.
+- **Local Rust vs. NumPy Benchmarks (Apple M2 Pro, `8760 x 500` zone-hours):** VTT mould `0.5304s` NumPy vs. `0.025s` Rust (`21.21x` speedup, `max |diff| = 0.0`); Fanger PMV/PPD `4.7321s` NumPy vs. `0.836s` Rust (`5.66x` speedup, `max |dPMV| = 8.02e-14`, `max |dPPD| = 4.37e-12`). Urban ray-tracing (64 buildings / 256 facades, Rust): BRE VSC `7.77 ms` (mean `30.03%`), 1-bounce reflection `17.38 ms` (mean `42.46 kWh/m2`), ISO 15927-3 WDR obstruction `0.46 ms` (mean `O_k = 0.448`).
+- **GPU Parity Benchmarks (Tesla T4, `8760 x 500` zone-hours):** Fanger PMV/PPD `8.0059s` CPU vs. `0.6084s` T4 GPU (`13.16x` speedup, `max |dPMV| = 8.33e-14`); Jansen Sobol (`m_qmc = 16,384`) `0.6274s` CPU vs. `0.2029s` T4 GPU (`3.09x` speedup, `max |dS1| = 1.11e-16`, `max |dST| = 2.78e-17`, `surrogate Q^2 = 0.999994`).
+
+---
+
+## Occupancy Modeling, Deep Learning Surrogates & LLM Synthesis (`GSSCanada` Companion)
+
+Both **OpenUBEM** and **[GSSCanada (`occModeling`)](https://github.com/orcunkoraliseri/GSSCanada)** are owned and maintained by **Orcun Koraliseri** as complementary halves of a unified urban building energy and human-behavior research platform. While **OpenUBEM** is fully public (`Apache-2.0 OR MIT`) for urban geometry, building physics, microclimate, and UQ, **`GSSCanada` remains a private repository** because it processes licensed national time-use and census microdata subject to statistical-agency data-sharing agreements (Statistics Canada GSS/Census, raw ISTAT Italy HETUS, IPUMS MTUS, and UK diaries). **Zero restricted survey rows or trained weights are stored in OpenUBEM.**
+
+| Research Capability | Joint OpenUBEM ↔ GSSCanada Workflow | Public OpenUBEM Interface / Ported Script |
+|---|---|---|
+| **Empirical & Multi-National Occupancy** | Injects conserved 8,760 h household & mixed-use occupancy schedules (StatCan GSS, HETUS, MTUS, BLS ATUS) into OpenUBEM city stocks without breaking base-gain conservation (standalone bridge tiles a 24 h diary 365x and records `chaining_rule`) | [`openubem/semantic/european_schedules.py`](openubem/semantic/european_schedules.py), [`openubem/campaign/eu_cell_runner.py`](openubem/campaign/eu_cell_runner.py), [`scripts/occupancy_ai/diary_to_openubem_schedule.py`](scripts/occupancy_ai/diary_to_openubem_schedule.py) |
+| **Deep Learning Energy Surrogates** | Trains PyTorch causal TCN, 1D ResNet, and Transformer sequence surrogates (`M=5` ensembles) on `17,403` OpenUBEM Madrid/Bologna EnergyPlus simulations plus full-year 365-day surrogate runs | [`scripts/occupancy_ai/surrogate_models.py`](scripts/occupancy_ai/surrogate_models.py) |
+| **LLM Synthesis, RLVR & Privacy Auditing** | 10-minute household codecs (4 fully reversible + ATUS respondent/co-presence: `SyncBlock-24`, `Slot-144`, `SyncBlock-24-ATUS`), leave-one-out gradient estimators of strictly proper Energy Score and linear Hamming MMD² with `(eps, delta)`-DP / zCDP calibration, `Dr. GRPO` anti-hacking (`I_gate`, LCB, `PAR`), and Clopper-Pearson / LoRA-Leak / LiRA / DIBA audits | [`scripts/occupancy_ai/household_codecs.py`](scripts/occupancy_ai/household_codecs.py), [`scripts/occupancy_ai/rlvr_rewards.py`](scripts/occupancy_ai/rlvr_rewards.py), [`scripts/occupancy_ai/privacy_audit.py`](scripts/occupancy_ai/privacy_audit.py) |
+| **Shared Rust + GPU Acceleration** | Co-designed 8-crate Rust cores (`_openubem_rust` + `occ_rs`) and CUDA/MPS kernels (`gpusim`) with fail-closed EnergyPlus 23.1 parity | [`crates/`](crates/), [`openubem/gpusim/`](openubem/gpusim/) |
+
+> **Evidence boundary:** The [`scripts/occupancy_ai/`](scripts/occupancy_ai/) modules, 5 synthetic demonstrations, and offline unit tests in [`tests/test_occupancy_ai.py`](tests/test_occupancy_ai.py) are verified directly inside this public repository. Private `GSSCanada` counts (`17,403` simulation runs, 365-day surrogates, and `1J`–`10J` publication statuses as of `2026-12-15`) are author-reported from the companion repository and are not independently reproducible from `OpenUBEM` alone.
+
+Run the clean-room, synthetic-data demonstrations and offline test suite directly inside OpenUBEM:
+
+```bash
+.venv/bin/python scripts/occupancy_ai/household_codecs.py --demo
+.venv/bin/python scripts/occupancy_ai/diary_to_openubem_schedule.py --demo
+.venv/bin/python scripts/occupancy_ai/surrogate_models.py --demo
+.venv/bin/python scripts/occupancy_ai/rlvr_rewards.py --demo
+.venv/bin/python scripts/occupancy_ai/privacy_audit.py --demo
+.venv/bin/pytest tests/test_occupancy_ai.py -v
+```
+
+See **[Occupancy, Deep Learning & LLM Collaboration Architecture](docs/docs_EXPLANATION/OpenUBEM_occupancy_ai_collaboration.md)** for the full cross-repository integration map and research portfolio.
+
+---
+
+## Related Open-Source Ecosystem & Publications
+
+- **Companion Repositories (Same Owner):**
+  - **[GSSCanada (`occModeling`)](https://github.com/orcunkoraliseri/GSSCanada)** *(Private companion)* -- Empirical occupancy modeling, PyTorch building-energy surrogates, block-interleaved household LLMs, physics-coupled RLVR, and privacy auditing; kept private for statistical-agency microdata compliance, with clean-room modules shared in [`scripts/occupancy_ai/`](scripts/occupancy_ai/).
+  - [BEMsetupOCC](https://github.com/orcunkoraliseri/BEMsetupOCC) -- BEM/UBEM simulation setup for occupancy integration and validation.
+  - [OpenTus](https://github.com/orcunkoraliseri/OpenTus) -- Open provenance, license, and SBOM metadata tooling for datasets and software.
+- **Joint OpenUBEM & Occupancy/AI Research Portfolio:**
+  - Accepted/published foundation plus ten collaborative journal tracks (`1J`–`10J`; author-reported as of `2026-12-15`: `1J` accepted, `2J`–`7J` and `9J` under peer review, `8J` abstract submitted / manuscript ready, `10J` in preparation) spanning national time-use occupancy schedules, 2030 WFH load shapes, mixed-use towers, TCN/Transformer EnergyPlus surrogates, LLM household schedule synthesis, differential privacy auditing, and surrogate-in-the-loop RLVR.
+- **Selected Peer-Reviewed Publications:**
+  - *Automation in Construction* (2020): https://doi.org/10.1016/j.autcon.2020.103231
+  - *Advanced Engineering Informatics* (2022): https://doi.org/10.1016/j.aei.2022.101662
+  - *Energy and Buildings* (2025): https://doi.org/10.1016/j.enbuild.2025.115620
+  - *Energy and Buildings* (2026): https://doi.org/10.1016/j.enbuild.2026.117155
+  - *Energies* (2026): https://doi.org/10.3390/en19051198
+  - *Journal of Building Performance Simulation* (accepted 2026): https://doi.org/10.1080/19401493.2026.2747903
+
+---
+
 ## Repository Documentation Map
 
 > [!NOTE]
@@ -225,6 +289,7 @@ The model is systematically validated against empirical benchmarks:
 
 Other essential resources:
 - [OpenUBEM Fundamentals](docs/docs_EXPLANATION/OpenUBEM_fundamentals.md): Plain-language pipeline, `gpusim`/Rust acceleration, 3D viewers, and Stage 6 overview.
+- [Occupancy, Deep Learning & LLM Collaboration (`GSSCanada`)](docs/docs_EXPLANATION/OpenUBEM_occupancy_ai_collaboration.md): Architecture, privacy firewall, 4 technical pillars, and ported [`scripts/occupancy_ai/`](scripts/occupancy_ai/README.md) guide.
 - [Inputs & External Connectors Reference](docs/docs_EXPLANATION/OpenUBEM_inputs_reference.md): Bundled datasets, runtime flags, Google Maps Platform, Kaggle compute targets, and Copernicus CDSE scope.
 - [Outdoor Microclimate & Earth Observation Reference](docs/docs_EXPLANATION/OpenUBEM_outdoor_analysis_reference.md): Stage 6 UTCI physics, forecast/AQI extensions, and planned CDSE EO context.
 - [Missing-Input Imputation Methods](docs/docs_EXPLANATION/OpenUBEM_imputation_methods.md): Four-tier imputation cascade, fusion adapters, and variance-collapse analysis.
@@ -238,6 +303,7 @@ Other essential resources:
 - [Copernicus CDSE Stage-6 EO Integration Brief](docs/docs_DONE/CDSE_access/PROMPT_CDSE_OpenUBEM_Integration.md): Verified `General Public` quotas, collection scope, and cloud-to-offline Stage 6 workflow.
 - [Compute & Accelerator Routing Policy (Google Colab / Google AI Ultra)](docs/docs_ACTIVE/gpu_tpu/antigravity_prompt_for_openubem_compute_routing.md): Default local CPU vs. mandatory Google Colab GPU/TPU routing, tier selection, and teardown hygiene.
 - [Kaggle Free GPU/TPU/AI Integration Brief](docs/docs_DONE/kaggleFree/PROMPT_Kaggle_Free_GPU_TPU_AI_OpenUBEM.md): Verified `T4 x2` / `TPU v5e-8` / AI Models fit matrix and security guardrails.
+- Governance & Release Docs: [SECURITY.md](SECURITY.md) | [CONTRIBUTING.md](CONTRIBUTING.md) | [CHANGELOG.md](CHANGELOG.md) | [NOTICE](NOTICE)
 
 ---
 
@@ -248,6 +314,6 @@ OpenUBEM is dual-licensed under either:
 * **[Apache License, Version 2.0](LICENSE-APACHE)** ([http://www.apache.org/licenses/LICENSE-2.0](http://www.apache.org/licenses/LICENSE-2.0))
 * **[MIT License](LICENSE-MIT)** ([http://opensource.org/licenses/MIT](http://opensource.org/licenses/MIT))
 
-at your option. See [LICENSE](LICENSE) for the full dual-licensing terms and third-party data attributions.
+at your option. See [LICENSE](LICENSE) for the dual-license summary (referencing canonical texts in [LICENSE-APACHE](LICENSE-APACHE) and [LICENSE-MIT](LICENSE-MIT)) and [NOTICE](NOTICE) for the contribution policy and third-party geographic data attributions.
 
 All external geographic data (OpenStreetMap, Cadastre registers, European regional portals) respect their respective attribution and licensing rules.

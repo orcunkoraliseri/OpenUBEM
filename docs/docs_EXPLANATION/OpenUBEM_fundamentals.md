@@ -38,6 +38,8 @@ OpenUBEM does not have a meter on every building. Instead it leans on two ideas:
 
 So the output is building-specific even though the inputs are archetype-generalised.
 
+For behavioral, deep learning, and generative AI studies, OpenUBEM also pairs with its private companion repository (owned and maintained by Orcun Koraliseri), **[GSSCanada (`occModeling`)](https://github.com/orcunkoraliseri/GSSCanada)** (kept private for statistical-agency microdata compliance). While default Stage 1–5 runs stay archetype-based and byte-identical, OpenUBEM's external schedule interface (`openubem/semantic/european_schedules.py`) and the clean-room modules in `scripts/occupancy_ai/` connect real building stocks with empirical time-use occupancy, PyTorch TCN/ResNet/Transformer surrogates, and LLM/RLVR household synthesis (see [`OpenUBEM_occupancy_ai_collaboration.md`](OpenUBEM_occupancy_ai_collaboration.md)).
+
 ---
 
 ## 3. The five-stage pipeline
@@ -627,6 +629,7 @@ and `sources_manifest.json`. See [`OpenUBEM_geolibre_integration.md`](OpenUBEM_g
 | You want… | Read |
 |---|---|
 | The full feature reference | `README.md` (root) |
+| **Occupancy, DL surrogates & LLM synthesis (`GSSCanada` companion)** | [`OpenUBEM_occupancy_ai_collaboration.md`](OpenUBEM_occupancy_ai_collaboration.md) & `scripts/occupancy_ai/README.md` |
 | **Outdoor analysis — UTCI, microclimate, site measurements** *(the outdoor counterpart to this document; §11 below, Stage 6 is built and live-run-verified on real geometry)* | [`OpenUBEM_outdoor_analysis_reference.md`](OpenUBEM_outdoor_analysis_reference.md) |
 | The interactive 3D viewer (§8) design + tasks | `docs/docs_DONE/VISUALS/3D-visualization/PLAN_3dviz_implementation.md` |
 | **GPU-accelerated simulation engine (`gpusim` M0–M8 + auto-dispatch)** | `docs/docs_DONE/SETUP/GPU_based_compute/BUILD_SPEC_gpu_heat_balance_engine.md` |

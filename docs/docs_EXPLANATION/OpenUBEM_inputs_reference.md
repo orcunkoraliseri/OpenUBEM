@@ -106,6 +106,13 @@ what — is **not** an OSM input at all: it comes entirely from the matched arch
 schedules and loads (rows 8–9 above), not from anything observed about the specific
 building.
 
+For household-level behavioral research, OpenUBEM pairs with its same-owner private
+companion repository **[GSSCanada (`occModeling`)](https://github.com/orcunkoraliseri/GSSCanada)**
+(private for statistical-agency time-use microdata compliance) via conserved external-file
+hourly schedules (`openubem/semantic/european_schedules.py`, `openubem/campaign/eu_cell_runner.py`)
+and the data-free occupancy, deep learning surrogate, and LLM/RLVR bridge in
+`scripts/occupancy_ai/` (see [`OpenUBEM_occupancy_ai_collaboration.md`](OpenUBEM_occupancy_ai_collaboration.md)).
+
 The `function_tag`/`building_tag` priority rule above ("first non-null wins") and the
 `osm_to_use_class.json` tag list were independently checked against peer UBEM-tool practice —
 see `RESULT_I01_osm_tag_to_use_class_mapping.md` (§6) for the full comparison table and the list
@@ -290,6 +297,7 @@ JupyterLab (`mystorage/`), then ingest locally cached, gitignored GeoTIFFs with 
 | Phase-E physical-simulation results & methodology | `docs/docs_DONE/hvac-ServiceLoads/REPORT_phaseE_final.md` |
 | External validation ground truth | `docs/docs_VALIDATION/step1/external_literature/` |
 | Full bundled-data inventory + config constants | root `README.md` §"Data Assets" and §"Configuration & Constants" |
+| **Occupancy, DL surrogates & LLM synthesis (`GSSCanada` companion)** | [`docs/docs_EXPLANATION/OpenUBEM_occupancy_ai_collaboration.md`](OpenUBEM_occupancy_ai_collaboration.md) & `scripts/occupancy_ai/README.md` |
 | Binding architecture / data-model spec | `docs/docs_main/DESIGN_openubem-open-source-urban-building-energy-modeling-platform-design-the-full-sys.md` §5–§7 |
 | GPU heat-balance engine (`gpusim`) & auto-dispatch | `docs/docs_DONE/SETUP/GPU_based_compute/BUILD_SPEC_gpu_heat_balance_engine.md` |
 | U.S. `gpusim` IDF adaptation & Colab campaign runner | `openubem/gpusim/us_adapter.py`, `scripts/gpusim/us_gpusim_runner.py`, `scripts/colab/openubem_us_gpusim_colab.ipynb` |
@@ -317,5 +325,6 @@ JupyterLab (`mystorage/`), then ingest locally cached, gitignored GeoTIFFs with 
 PROVENANCE.md files, the Phase-E adopted baseline, and the I01–I03 classification deep-research
 audit (2026-06-30); updated 2026-11-13 with opt-in Google Maps Platform connectors (§5.1),
 2026-11-27 with GPU/Rust auto-fastest execution flags (§5.2), 2026-11-28 with Kaggle free
-cloud GPU/TPU/AI targets (§5.2) and Copernicus CDSE open Earth Observation scope (§5.3), and
-2026-11-29 with Google Colab GPU/TPU compute routing guidelines (§5.2).*
+cloud GPU/TPU/AI targets (§5.2) and Copernicus CDSE open Earth Observation scope (§5.3),
+2026-11-29 with Google Colab GPU/TPU compute routing guidelines (§5.2), and 2026-12-15 with
+the `GSSCanada` occupancy, DL surrogate, and LLM/RLVR companion bridge (§2, §6).*
