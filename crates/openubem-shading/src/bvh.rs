@@ -6,7 +6,7 @@ use glam::Vec3A;
 use obvhs::aabb::Aabb;
 use obvhs::cwbvh::CwBvh;
 use obvhs::cwbvh::builder::build_cwbvh;
-use obvhs::ray::Ray;
+use obvhs::ray::{INVALID_ID, Ray, RayHit};
 use obvhs::{Boundable, BvhBuildParams};
 
 use crate::watertight::{LocalTriangle, WatertightRayF64};
@@ -27,6 +27,7 @@ pub struct DistrictShadingBvh {
     pub origin_offset: [f64; 3],
     pub cwbvh: CwBvh,
     pub tris: Vec<LocalTriangle>,
+    pub orig_tri_indices: Vec<u32>,
 }
 
 impl DistrictShadingBvh {
@@ -40,6 +41,7 @@ impl DistrictShadingBvh {
                 origin_offset: [0.0, 0.0, 0.0],
                 cwbvh,
                 tris: Vec::new(),
+                orig_tri_indices: Vec::new(),
             };
         }
 
@@ -90,8 +92,8 @@ impl DistrictShadingBvh {
         let cwbvh = build_cwbvh(&bounds, BvhBuildParams::fastest_build(), &mut build_time);
 
         // Reorder triangles into direct CWBVH primitive order to eliminate leaf indirection.
-        let ordered_tris: Vec<LocalTriangle> = cwbvh
-            .primitive_indices
+        let orig_tri_indices = cwbvh.primitive_indices.clone();
+        let ordered_tris: Vec<LocalTriangle> = orig_tri_indices
             .iter()
             .map(|&idx| shifted_tris[idx as usize])
             .collect();
@@ -100,6 +102,7 @@ impl DistrictShadingBvh {
             origin_offset,
             cwbvh,
             tris: ordered_tris,
+            orig_tri_indices,
         }
     }
 
@@ -128,5 +131,42 @@ impl DistrictShadingBvh {
             .cwbvh
             .ray_traverse_miss(ray, |_r, prim_idx| w_ray.intersect_tri(&tris[prim_idx], t_eps));
         !missed
+    }
+
+    /// Return `Some((orig_tri_idx, dist_m))` for the closest hit within `(t_eps, t_max]`.
+    #[inline]
+    pub fn closest_hit(
+        &self,
+        global_origin: [f64; 3],
+        dir: [f64; 3],
+        t_eps: f64,
+        t_max: f64,
+    ) -> Option<(u32, f64)> {
+        if self.tris.is_empty() {
+            return None;
+        }
+        let local_orig = [
+            global_origin[0] - self.origin_offset[0],
+            global_origin[1] - self.origin_offset[1],
+            global_origin[2] - self.origin_offset[2],
+        ];
+        let w_ray = WatertightRayF64::new(local_orig, dir)?;
+        let ray = Ray::new(
+            Vec3A::new(local_orig[0] as f32, local_orig[1] as f32, local_orig[2] as f32),
+            Vec3A::new(dir[0] as f32, dir[1] as f32, dir[2] as f32),
+            t_eps as f32,
+            t_max as f32,
+        );
+        let tris = &self.tris;
+        let mut hit = RayHit::none();
+        let did_hit = self
+            .cwbvh
+            .ray_traverse(ray, &mut hit, |_r, prim_idx| w_ray.intersect_tri(&tris[prim_idx], t_eps));
+        if did_hit && hit.primitive_id != INVALID_ID && (hit.t as f64) <= t_max {
+            let orig_idx = self.orig_tri_indices[hit.primitive_id as usize];
+            Some((orig_idx, hit.t as f64))
+        } else {
+            None
+        }
     }
 }

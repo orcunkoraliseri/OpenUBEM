@@ -1,7 +1,10 @@
 //! PyO3 FFI bindings for `openubem-shading`.
 
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
-use openubem_shading::compute_exterior_shading;
+use openubem_shading::{
+    compute_bre_vsc, compute_exterior_shading, compute_one_bounce_reflection,
+    compute_wdr_obstruction,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
@@ -114,4 +117,184 @@ pub fn shading_compute_exterior<'py>(
         .unbind();
     let dif_arr = PyArray1::from_vec(py, res.dif_sky).unbind();
     Ok((sunlit_arr, dif_arr))
+}
+
+fn to_finite_f64_vec(arr: &PyReadonlyArray1<'_, f64>, name: &str) -> PyResult<Vec<f64>> {
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, &v) in arr.as_array().iter().enumerate() {
+        if !v.is_finite() {
+            return Err(PyValueError::new_err(format!(
+                "{name} contains non-finite value at index {idx}"
+            )));
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+/// Compute BRE BR 209:2022 CIE overcast Vertical Sky Component (%) at query points `[N]`.
+#[pyfunction]
+#[pyo3(signature = (points, normals, occ_verts_flat, occ_offsets, reinhart_mf=4))]
+pub fn shading_compute_bre_vsc<'py>(
+    py: Python<'py>,
+    points: PyReadonlyArray2<'py, f64>,
+    normals: PyReadonlyArray2<'py, f64>,
+    occ_verts_flat: PyReadonlyArray2<'py, f64>,
+    occ_offsets: PyReadonlyArray1<'py, u32>,
+    reinhart_mf: usize,
+) -> PyResult<Py<PyArray1<f64>>> {
+    let pts = to_vec3(&points, "points")?;
+    let nrms = to_vec3(&normals, "normals")?;
+    if nrms.len() != pts.len() {
+        return Err(PyValueError::new_err(format!(
+            "normals rows ({}) != points rows ({})",
+            nrms.len(),
+            pts.len()
+        )));
+    }
+    let o_verts = to_vec3(&occ_verts_flat, "occ_verts_flat")?;
+    let o_offsets: Vec<u32> = occ_offsets.as_array().iter().copied().collect();
+    validate_offsets(&o_offsets, o_verts.len(), "occ_offsets")?;
+
+    let mf = reinhart_mf.max(1);
+    let out = py.detach(move || compute_bre_vsc(&pts, &nrms, &o_verts, &o_offsets, mf));
+    Ok(PyArray1::from_vec(py, out).unbind())
+}
+
+/// Compute 1-bounce Lambertian exterior solar reflection `(annual_kwh_m2, peak_w_m2, hit_fraction)`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (
+    points,
+    normals,
+    occ_verts_flat,
+    occ_offsets,
+    occ_albedos,
+    occ_normals,
+    sun_dirs,
+    dni,
+    dhi,
+    reinhart_mf=2,
+    residual_cap=1.05,
+    max_dist_m=1200.0
+))]
+pub fn shading_compute_one_bounce<'py>(
+    py: Python<'py>,
+    points: PyReadonlyArray2<'py, f64>,
+    normals: PyReadonlyArray2<'py, f64>,
+    occ_verts_flat: PyReadonlyArray2<'py, f64>,
+    occ_offsets: PyReadonlyArray1<'py, u32>,
+    occ_albedos: PyReadonlyArray1<'py, f64>,
+    occ_normals: PyReadonlyArray2<'py, f64>,
+    sun_dirs: PyReadonlyArray2<'py, f64>,
+    dni: PyReadonlyArray1<'py, f64>,
+    dhi: PyReadonlyArray1<'py, f64>,
+    reinhart_mf: usize,
+    residual_cap: f64,
+    max_dist_m: f64,
+) -> PyResult<(Py<PyArray1<f64>>, Py<PyArray1<f64>>, Py<PyArray1<f64>>)> {
+    let pts = to_vec3(&points, "points")?;
+    let nrms = to_vec3(&normals, "normals")?;
+    if nrms.len() != pts.len() {
+        return Err(PyValueError::new_err(format!(
+            "normals rows ({}) != points rows ({})",
+            nrms.len(),
+            pts.len()
+        )));
+    }
+    let o_verts = to_vec3(&occ_verts_flat, "occ_verts_flat")?;
+    let o_offsets: Vec<u32> = occ_offsets.as_array().iter().copied().collect();
+    validate_offsets(&o_offsets, o_verts.len(), "occ_offsets")?;
+
+    let n_occ = o_offsets.len() - 1;
+    let o_albedos = to_finite_f64_vec(&occ_albedos, "occ_albedos")?;
+    if o_albedos.len() != n_occ {
+        return Err(PyValueError::new_err(format!(
+            "occ_albedos len ({}) != occluder polygon count ({n_occ})",
+            o_albedos.len()
+        )));
+    }
+    let o_normals = to_vec3(&occ_normals, "occ_normals")?;
+    if o_normals.len() != n_occ {
+        return Err(PyValueError::new_err(format!(
+            "occ_normals rows ({}) != occluder polygon count ({n_occ})",
+            o_normals.len()
+        )));
+    }
+
+    let s_dirs = to_vec3(&sun_dirs, "sun_dirs")?;
+    let dni_v = to_finite_f64_vec(&dni, "dni")?;
+    let dhi_v = to_finite_f64_vec(&dhi, "dhi")?;
+    if s_dirs.len() != dni_v.len() || dhi_v.len() != dni_v.len() {
+        return Err(PyValueError::new_err(format!(
+            "sun_dirs ({}), dni ({}), and dhi ({}) must have equal length",
+            s_dirs.len(),
+            dni_v.len(),
+            dhi_v.len()
+        )));
+    }
+    if !residual_cap.is_finite() || !max_dist_m.is_finite() || max_dist_m <= 0.0 {
+        return Err(PyValueError::new_err(
+            "residual_cap and max_dist_m must be finite with max_dist_m > 0",
+        ));
+    }
+
+    let mf = reinhart_mf.max(1);
+    let res = py.detach(move || {
+        compute_one_bounce_reflection(
+            &pts,
+            &nrms,
+            &o_verts,
+            &o_offsets,
+            &o_albedos,
+            &o_normals,
+            &s_dirs,
+            &dni_v,
+            &dhi_v,
+            mf,
+            residual_cap,
+            max_dist_m,
+        )
+    });
+    Ok((
+        PyArray1::from_vec(py, res.annual_kwh_m2).unbind(),
+        PyArray1::from_vec(py, res.peak_w_m2).unbind(),
+        PyArray1::from_vec(py, res.hit_fraction).unbind(),
+    ))
+}
+
+/// Compute BS EN ISO 15927-3 upwind obstruction distances (m) and shelter factors `O_k`.
+#[pyfunction]
+#[pyo3(signature = (points, normals, occ_verts_flat, occ_offsets, max_dist_m=250.0))]
+pub fn shading_compute_wdr_obstruction<'py>(
+    py: Python<'py>,
+    points: PyReadonlyArray2<'py, f64>,
+    normals: PyReadonlyArray2<'py, f64>,
+    occ_verts_flat: PyReadonlyArray2<'py, f64>,
+    occ_offsets: PyReadonlyArray1<'py, u32>,
+    max_dist_m: f64,
+) -> PyResult<(Py<PyArray1<f64>>, Py<PyArray1<f64>>)> {
+    let pts = to_vec3(&points, "points")?;
+    let nrms = to_vec3(&normals, "normals")?;
+    if nrms.len() != pts.len() {
+        return Err(PyValueError::new_err(format!(
+            "normals rows ({}) != points rows ({})",
+            nrms.len(),
+            pts.len()
+        )));
+    }
+    let o_verts = to_vec3(&occ_verts_flat, "occ_verts_flat")?;
+    let o_offsets: Vec<u32> = occ_offsets.as_array().iter().copied().collect();
+    validate_offsets(&o_offsets, o_verts.len(), "occ_offsets")?;
+    if !max_dist_m.is_finite() || max_dist_m <= 0.0 {
+        return Err(PyValueError::new_err("max_dist_m must be positive and finite"));
+    }
+
+    let (dists, factors) = py.detach(move || {
+        compute_wdr_obstruction(&pts, &nrms, &o_verts, &o_offsets, max_dist_m)
+    });
+    Ok((
+        PyArray1::from_vec(py, dists).unbind(),
+        PyArray1::from_vec(py, factors).unbind(),
+    ))
 }

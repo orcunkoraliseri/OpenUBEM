@@ -51,3 +51,4 @@ You are the **manager** of the OpenUBEM improvement arc (IMP). You plan, dispatc
 
 - Reviews behind the plan: `docs/docs_ACTIVE/IMP/investigations/`.
 - Execution & progress docs: `docs/docs_EXPLANATION/OpenUBEM_fundamentals.md` (§4.1), `docs/docs_EXPLANATION/OpenUBEM_inputs_reference.md` (§5.2).
+- Parallel B-NES feature-transfer & Rust acceleration arc (`2026-12-15`, Wave 1 + Colab T4 + Wave 2 Rust comfort/ray-tracing + GLUE calibration complete, committed & pushed to origin/main, zero protected/IMP paths touched): `docs/docs_ACTIVE/bnes_transfer/Prompt/PROMPT_MANAGER_bnes_transfer.md`.

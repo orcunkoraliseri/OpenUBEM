@@ -145,6 +145,9 @@ fn _openubem_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     // Phase 2 — openubem-shading
     m.add_function(wrap_pyfunction!(shading_ffi::shading_compute_exterior, m)?)?;
+    m.add_function(wrap_pyfunction!(shading_ffi::shading_compute_bre_vsc, m)?)?;
+    m.add_function(wrap_pyfunction!(shading_ffi::shading_compute_one_bounce, m)?)?;
+    m.add_function(wrap_pyfunction!(shading_ffi::shading_compute_wdr_obstruction, m)?)?;
 
     // Phase 3 — openubem-idf
     m.add_function(wrap_pyfunction!(idf_ffi::idf_parse_objects, m)?)?;
@@ -167,6 +170,8 @@ fn _openubem_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(microclimate_ffi::micro_vegetation_transmission, m)?)?;
     m.add_function(wrap_pyfunction!(microclimate_ffi::micro_utci_approx, m)?)?;
     m.add_function(wrap_pyfunction!(microclimate_ffi::micro_classify_stress, m)?)?;
+    m.add_function(wrap_pyfunction!(microclimate_ffi::comfort_vtt_mould_index_batch, m)?)?;
+    m.add_function(wrap_pyfunction!(microclimate_ffi::comfort_fanger_pmv_ppd_batch, m)?)?;
 
     // Phase 5 — openubem-extrude
     m.add_function(wrap_pyfunction!(extrude_ffi::extrude_and_match, m)?)?;

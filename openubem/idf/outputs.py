@@ -52,8 +52,18 @@ HOURLY_METERS: tuple[str, ...] = (
     DISTRICT_HOT_WATER_METER,
 )
 
+HYGROTHERMAL_OUTPUTS: tuple[tuple[str, str], ...] = (
+    ("Zone Air Relative Humidity", "Hourly"),
+    ("Surface Inside Face Temperature", "Hourly"),
+)
 
-def write_outputs(idf: GeomIDF, trim_hourly: bool = False, hourly_meters: bool = False) -> None:
+
+def write_outputs(
+    idf: GeomIDF,
+    trim_hourly: bool = False,
+    hourly_meters: bool = False,
+    include_hygrothermal: bool = False,
+) -> None:
     """Emit the standard output object set per DESIGN §3I (fact #26).
 
     trim_hourly=True: skip per-zone hourly Output:Variable and HTML table objects.
@@ -61,6 +71,8 @@ def write_outputs(idf: GeomIDF, trim_hourly: bool = False, hourly_meters: bool =
     fleets (fast_zone city sweeps) where hourly zone data would create >100 GB SQL.
     hourly_meters=True: one extra Hourly OUTPUT:METER per name in HOURLY_METERS, after the
     RunPeriod meters (IMP T15). Default output is unchanged.
+    include_hygrothermal=True: emit Zone Air Relative Humidity and Surface Inside Face
+    Temperature at Hourly frequency when trim_hourly is False (default-OFF).
     """
     if not trim_hourly:
         for var_name, freq in STANDARD_OUTPUTS:
@@ -70,6 +82,14 @@ def write_outputs(idf: GeomIDF, trim_hourly: bool = False, hourly_meters: bool =
                 Variable_Name=var_name,
                 Reporting_Frequency=freq,
             )
+        if include_hygrothermal:
+            for var_name, freq in HYGROTHERMAL_OUTPUTS:
+                idf.newidfobject(
+                    "OUTPUT:VARIABLE",
+                    Key_Value="*",
+                    Variable_Name=var_name,
+                    Reporting_Frequency=freq,
+                )
 
     for meter in ("Electricity:Facility", "NaturalGas:Facility"):
         obj = idf.newidfobject("OUTPUT:METER:METERFILEONLY")

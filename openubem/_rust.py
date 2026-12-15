@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from _openubem_rust import *  # noqa: F401, F403
 from _openubem_rust import (
+    comfort_fanger_pmv_ppd_batch,
+    comfort_vtt_mould_index_batch,
     extrude_and_match,
     extrude_newell_normal_and_area,
     extrude_snap_rings,
@@ -54,12 +56,17 @@ from _openubem_rust import (
     schema_score_provenance_table,
     schema_validate_sim_manifest_table,
     schema_validate_step1_table,
+    shading_compute_bre_vsc,
     shading_compute_exterior,
+    shading_compute_one_bounce,
+    shading_compute_wdr_obstruction,
     sim_kernel_conformance_hash,
     sim_run_stage_a_batch,
 )
 
 __all__ = [
+    "comfort_fanger_pmv_ppd_batch",
+    "comfort_vtt_mould_index_batch",
     "extrude_and_match",
     "extrude_newell_normal_and_area",
     "extrude_snap_rings",
@@ -103,7 +110,10 @@ __all__ = [
     "schema_score_provenance_table",
     "schema_validate_sim_manifest_table",
     "schema_validate_step1_table",
+    "shading_compute_bre_vsc",
     "shading_compute_exterior",
+    "shading_compute_one_bounce",
+    "shading_compute_wdr_obstruction",
     "sim_kernel_conformance_hash",
     "sim_run_stage_a_batch",
 ]

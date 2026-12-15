@@ -1,10 +1,15 @@
 //! `openubem-shading` — pure-Rust CWBVH8 exterior solar & sky diffuse shading engine.
 
 pub mod bvh;
+pub mod env_raytrace;
 pub mod shading;
 pub mod watertight;
 
 pub use bvh::DistrictShadingBvh;
+pub use env_raytrace::{
+    Bounce1Result, SkyPatch, build_reinhart_sky, compute_bre_vsc,
+    compute_one_bounce_reflection, compute_wdr_obstruction, iso15927_obstruction_factor,
+};
 pub use shading::{
     ShadingResult, compute_exterior_shading, fibonacci_hemisphere_dirs, sample_polygon_points,
     triangulate_flattened_polygons,

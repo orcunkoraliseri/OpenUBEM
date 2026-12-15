@@ -12,6 +12,11 @@ from joblib import Parallel, delayed
 
 from openubem import config
 from openubem._rust_bridge import get_rust_backend_mode, load_rust_module
+from openubem.simulation.cache_guard import (
+    compute_run_fingerprint,
+    is_fingerprint_current,
+    write_run_fingerprint,
+)
 from openubem.simulation.runner import (
     _version_handshake,
     classify_outcome,
@@ -95,6 +100,8 @@ def _split_resume(
     tasks: list[SimTask],
     force_rerun: bool,
     sim_root: Path,
+    verify_fingerprint: bool = False,
+    ep_version: str = config.ENERGYPLUS_VERSION,
 ) -> tuple[list[SimTask], list[SimTask]]:
     """
     Partition tasks into (fresh, cached).
@@ -109,12 +116,19 @@ def _split_resume(
             if wd.exists():
                 _safe_rmtree(wd, sim_root)
             fresh.append(task)
-        elif is_completed(wd):
-            cached.append(task)
         else:
-            if wd.exists():
-                _safe_rmtree(wd, sim_root)
-            fresh.append(task)
+            cache_ok = is_completed(wd)
+            if cache_ok and verify_fingerprint:
+                fp = compute_run_fingerprint(
+                    Path(task.idf_path), Path(task.epw_path), ep_version
+                )
+                cache_ok = is_fingerprint_current(wd, fp)
+            if cache_ok:
+                cached.append(task)
+            else:
+                if wd.exists():
+                    _safe_rmtree(wd, sim_root)
+                fresh.append(task)
     return fresh, cached
 
 
@@ -249,15 +263,29 @@ def _emit_manifest(
 
 # ── 3D: _worker + run_neighbourhood ──────────────────────────────────────────
 
-def _worker(task: SimTask) -> dict:
+def _worker(
+    task: SimTask,
+    max_err_bytes: int | None = None,
+    write_fingerprint: bool = False,
+    ep_version: str = config.ENERGYPLUS_VERSION,
+) -> dict:
     """
     Top-level worker: run one building, classify outcome.
     Any exception → failed_crash dict (DESIGN §3D: worker never raises into joblib).
     """
     try:
-        raw = run_energyplus(task)
+        raw = (
+            run_energyplus(task)
+            if max_err_bytes is None
+            else run_energyplus(task, max_err_bytes=max_err_bytes)
+        )
         classified = classify_outcome(raw, Path(task.work_dir))
         classified["epw_path"] = task.epw_path
+        if write_fingerprint and classified.get("status") == "success":
+            fp = compute_run_fingerprint(
+                Path(task.idf_path), Path(task.epw_path), ep_version
+            )
+            write_run_fingerprint(Path(task.work_dir), fp)
         return classified
     except Exception:
         return {
@@ -281,6 +309,8 @@ def run_neighbourhood(
     sim_engine: str | None = None,
     gpusim_device: str | None = None,
     spot_check_fraction: float | None = None,
+    verify_fingerprint: bool = False,
+    max_err_bytes: int | None = None,
 ) -> pd.DataFrame:
     """
     Fan-out EnergyPlus (and optionally gpusim) over all generation-success IDFs;
@@ -317,15 +347,32 @@ def run_neighbourhood(
             )
 
     tasks, skipped = build_task_list(idf_manifest, enriched_gdf, sim_root)
-    fresh, cached = _split_resume(tasks, force_rerun, sim_root)
+    fresh, cached = _split_resume(
+        tasks,
+        force_rerun,
+        sim_root,
+        verify_fingerprint=verify_fingerprint,
+        ep_version=config.ENERGYPLUS_VERSION,
+    )
 
     if eff_engine == "energyplus":
         ep_version = _version_handshake()  # fail-fast before any dispatch (F5)
         raw_results: list[dict] = []
         if fresh:
-            raw_results = Parallel(n_jobs=n_jobs, backend=backend, verbose=10)(
-                delayed(_worker)(t) for t in fresh
-            )
+            if max_err_bytes is None and not verify_fingerprint:
+                raw_results = Parallel(n_jobs=n_jobs, backend=backend, verbose=10)(
+                    delayed(_worker)(t) for t in fresh
+                )
+            else:
+                raw_results = Parallel(n_jobs=n_jobs, backend=backend, verbose=10)(
+                    delayed(_worker)(
+                        t,
+                        max_err_bytes=max_err_bytes,
+                        write_fingerprint=verify_fingerprint,
+                        ep_version=ep_version,
+                    )
+                    for t in fresh
+                )
         manifest_df = _emit_manifest(
             raw_results, cached, skipped, idf_manifest, sim_root, ep_version
         )
@@ -372,11 +419,24 @@ def run_neighbourhood(
 
     raw_results = []
     if ep_tasks:
-        raw_results.extend(
-            Parallel(n_jobs=n_jobs, backend=backend, verbose=10)(
-                delayed(_worker)(t) for t in ep_tasks
+        if max_err_bytes is None and not verify_fingerprint:
+            raw_results.extend(
+                Parallel(n_jobs=n_jobs, backend=backend, verbose=10)(
+                    delayed(_worker)(t) for t in ep_tasks
+                )
             )
-        )
+        else:
+            raw_results.extend(
+                Parallel(n_jobs=n_jobs, backend=backend, verbose=10)(
+                    delayed(_worker)(
+                        t,
+                        max_err_bytes=max_err_bytes,
+                        write_fingerprint=verify_fingerprint,
+                        ep_version=ep_version,
+                    )
+                    for t in ep_tasks
+                )
+            )
     if gpu_tasks:
         gpu_rows = run_routed_gpusim_batch(
             idf_paths=[Path(t.idf_path) for t in gpu_tasks],

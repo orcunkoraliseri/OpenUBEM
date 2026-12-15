@@ -1,9 +1,11 @@
 //! `openubem-microclimate` — clean-room Rust tiled SVF, canopy transmission, & 210-term UTCI.
 
+pub mod comfort;
 pub mod shadow;
 pub mod svf;
 pub mod utci;
 
+pub use comfort::{fanger_pmv_ppd_batch, vtt_mould_index_batch};
 pub use shadow::{building_shadow_from_horizon, vegetation_transmission};
 pub use svf::{SvfResult, compute_svf};
 pub use utci::{classify_stress_batch, utci_approx_batch};

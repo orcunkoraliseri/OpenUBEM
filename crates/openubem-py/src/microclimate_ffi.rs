@@ -5,8 +5,8 @@ use numpy::{
     PyReadonlyArray3, PyUntypedArrayMethods,
 };
 use openubem_microclimate::{
-    building_shadow_from_horizon, classify_stress_batch, compute_svf, utci_approx_batch,
-    vegetation_transmission,
+    building_shadow_from_horizon, classify_stress_batch, compute_svf, fanger_pmv_ppd_batch,
+    utci_approx_batch, vegetation_transmission, vtt_mould_index_batch,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -161,4 +161,63 @@ pub fn micro_classify_stress<'py>(
     let vals: Vec<f64> = utci_c.as_array().iter().copied().collect();
     let out = py.detach(move || classify_stress_batch(&vals));
     PyArray1::from_vec(py, out).unbind()
+}
+
+/// Compute vectorized VTT Mould Index across `[n_hours, n_zones]` using Rayon.
+#[pyfunction]
+pub fn comfort_vtt_mould_index_batch<'py>(
+    py: Python<'py>,
+    t_surf_c: PyReadonlyArray2<'py, f64>,
+    rh_surf_pct: PyReadonlyArray2<'py, f64>,
+    sensitive: bool,
+) -> PyResult<Py<PyArray1<f64>>> {
+    let sh = t_surf_c.shape();
+    if sh.len() != 2 || rh_surf_pct.shape() != sh {
+        return Err(PyValueError::new_err(
+            "t_surf_c and rh_surf_pct must be 2D arrays of matching shape",
+        ));
+    }
+    let (n_hours, n_zones) = (sh[0], sh[1]);
+    let ts_v: Vec<f64> = t_surf_c.as_array().iter().copied().collect();
+    let rh_v: Vec<f64> = rh_surf_pct.as_array().iter().copied().collect();
+    let out = py.detach(move || {
+        vtt_mould_index_batch(&ts_v, &rh_v, n_hours, n_zones, sensitive)
+    });
+    Ok(PyArray1::from_vec(py, out).unbind())
+}
+
+/// Compute ISO 7730 Fanger PMV and PPD `[N]` in parallel via Rayon.
+#[pyfunction]
+pub fn comfort_fanger_pmv_ppd_batch<'py>(
+    py: Python<'py>,
+    ta_c: PyReadonlyArray1<'py, f64>,
+    tr_c: PyReadonlyArray1<'py, f64>,
+    rh_pct: PyReadonlyArray1<'py, f64>,
+    met_w_m2: PyReadonlyArray1<'py, f64>,
+    clo: PyReadonlyArray1<'py, f64>,
+    vel_m_s: f64,
+    wme_w_m2: f64,
+) -> PyResult<(Py<PyArray1<f64>>, Py<PyArray1<f64>>)> {
+    let n = ta_c.shape()[0];
+    if tr_c.shape()[0] != n
+        || rh_pct.shape()[0] != n
+        || met_w_m2.shape()[0] != n
+        || clo.shape()[0] != n
+    {
+        return Err(PyValueError::new_err(
+            "PMV/PPD 1D input arrays must have equal length",
+        ));
+    }
+    let ta_v: Vec<f64> = ta_c.as_array().iter().copied().collect();
+    let tr_v: Vec<f64> = tr_c.as_array().iter().copied().collect();
+    let rh_v: Vec<f64> = rh_pct.as_array().iter().copied().collect();
+    let met_v: Vec<f64> = met_w_m2.as_array().iter().copied().collect();
+    let clo_v: Vec<f64> = clo.as_array().iter().copied().collect();
+    let (pmv, ppd) = py.detach(move || {
+        fanger_pmv_ppd_batch(&ta_v, &tr_v, &rh_v, &met_v, &clo_v, vel_m_s, wme_w_m2)
+    });
+    Ok((
+        PyArray1::from_vec(py, pmv).unbind(),
+        PyArray1::from_vec(py, ppd).unbind(),
+    ))
 }

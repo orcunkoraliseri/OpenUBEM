@@ -9,6 +9,7 @@ from pathlib import Path
 
 from openubem import config
 from openubem.results.err_parse import FATAL_RE
+from openubem.simulation.cache_guard import enforce_err_size_cap
 
 # Resolve platform-appropriate binary path (P1: platform-aware, not DESIGN §3C naive sketch)
 _EXE_NAME = "energyplus.exe" if sys.platform == "win32" else "energyplus"
@@ -47,7 +48,11 @@ def _version_handshake() -> str:
     return found
 
 
-def run_energyplus(task, timeout_s: int = config.SIM_TIMEOUT_S) -> dict:
+def run_energyplus(
+    task,
+    timeout_s: int = config.SIM_TIMEOUT_S,
+    max_err_bytes: int | None = None,
+) -> dict:
     """Launch one EnergyPlus process for task; return raw result dict (DESIGN §3C, F4)."""
     work_dir = Path(task.work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -71,6 +76,8 @@ def run_energyplus(task, timeout_s: int = config.SIM_TIMEOUT_S) -> dict:
             proc.stdout + "\n--- STDERR ---\n" + proc.stderr,
             encoding="utf-8", errors="replace",
         )
+        if max_err_bytes is not None:
+            enforce_err_size_cap(work_dir / "eplusout.err", max_bytes=max_err_bytes)
         return {
             "osm_id": task.osm_id,
             "returncode": proc.returncode,
