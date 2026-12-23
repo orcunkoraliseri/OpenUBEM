@@ -189,6 +189,7 @@ OpenUBEM pairs local/HPC execution with optional free cloud compute and open Ear
 | **HPC SLURM (`sbatch --array`)** | Large-city EnergyPlus fleet campaigns (`10,000+` buildings) and multi-GPU batch runs | Primary engine for large CPU/EnergyPlus arrays |
 | **Kaggle Free Cloud (`GPU T4 x2` / `TPU v5e-8` / AI Models)** | `GPU T4 x2` (`30 hrs/wk`, `32 GB` VRAM) for Linux `x86_64` CUDA testing & `openubem.gpusim` parity/crossover benchmarks; `TPU v5e-8` (`20 hrs/wk`) for isolated experimental `PyTorch/XLA` or `JAX` dense-matrix sweeps; AI Models (`$10/d`, `$100/mo`) strictly for report/eval-only synthetic QA | Opt-in, non-default; open/synthetic data only; tokens stored outside repo (`~/.kaggle/access_token` / `KAGGLE_API_TOKEN`); never replaces EnergyPlus kWh meters or HPC CPU arrays |
 | **Copernicus Data Space Ecosystem (`CDSE`, `General Public`)** | Planned opt-in Stage 6 microclimate context via `openEO` / hosted JupyterLab (`10,000` credits/mo, `10 GB` `mystorage/`): `SENTINEL2_L2A` (`10 m` albedo/NDVI/NDBI), `SENTINEL3_SLSTR_L2_LST` (`1 km` report-only UHI/LST cross-check), `ESA_WORLDCOVER_10M_2021_V2` (`10 m`), `COPERNICUS_30` (`30 m`) | Available account; connector planned (default-OFF, offline-cached GeoTIFFs); **zero `<3 m` VHR imagery** — never used for building footprints, heights, or WWR |
+| **Neon Serverless Postgres & AI Gateway (`OSS Credits`)** | Optional opt-in PostgreSQL/PostGIS storage for public city archetypes & job manifests plus `AI Gateway` evals on open fixtures (`$500` DB credits to `2027-06-17` + `$250` AI Gateway credits + permanent extended Free tier) | Credits active (`2026-12-17`); opt-in, default-OFF (`OpenUBEM` remains 100% offline/local by default); open/synthetic data only; credentials kept outside git; downgrade Launch before `2027-06-17` |
 
 ### Compute & Accelerator Guidelines
 
@@ -285,7 +286,7 @@ See **[Occupancy, Deep Learning & LLM Collaboration Architecture](docs/docs_EXPL
 > [!NOTE]
 > **Looking for the exhaustive 64 KB technical reference?**
 > The original unabridged engineering documentation with complete schemas, constant tables, HPC cluster SLURM scripts, and step-by-step diagnostic procedures is preserved intact:
-> 👉 **[Full Technical Reference & Architecture Manual (v1)](docs/docs_ACTIVE/README_progress/README_v1.md)**
+> 👉 **[Full Technical Reference & Architecture Manual (v1)](docs/docs_DONE/GENERAL/README_progress/README_v1.md)**
 
 Other essential resources:
 - [OpenUBEM Fundamentals](docs/docs_EXPLANATION/OpenUBEM_fundamentals.md): Plain-language pipeline, `gpusim`/Rust acceleration, 3D viewers, and Stage 6 overview.
@@ -294,7 +295,7 @@ Other essential resources:
 - [Outdoor Microclimate & Earth Observation Reference](docs/docs_EXPLANATION/OpenUBEM_outdoor_analysis_reference.md): Stage 6 UTCI physics, forecast/AQI extensions, and planned CDSE EO context.
 - [Missing-Input Imputation Methods](docs/docs_EXPLANATION/OpenUBEM_imputation_methods.md): Four-tier imputation cascade, fusion adapters, and variance-collapse analysis.
 - [European & International Project Hub](docs/docs_ACTIVE/europeanLocations/BRIEF_european_locations_v5.md): Comprehensive methodology for European locations.
-- [Graphical Abstract Image Prompts](docs/docs_ACTIVE/README_progress/prompt_graphical_abstract_3d.md): Full prompt suite (§2.1, §2.2, §2.3) for generating OpenUBEM imagery.
+- [Graphical Abstract Image Prompts](docs/docs_DONE/GENERAL/README_progress/prompt_graphical_abstract_3d.md): Full prompt suite (§2.1, §2.2, §2.3) for generating OpenUBEM imagery.
 - [Graphic Summary Prompt Styles Guide](docs/docs_EXPLANATION/OpenUBEM_graphic_summary_prompt_styles.md): General principles for scientific illustration in UBEM.
 - [Dwelling Layout Rules](docs/docs_ACTIVE/europeanLocations/rules/): Architectural subdivision specifications.
 - [GeoLibre Implementation & CLI Hub](docs/docs_DONE/VISUALS/3D-visualization/GeoLibre/README_geolibre_implementation.md): Architecture, CLI options, spatial SQL recipes, and district verification for the GeoLibre companion.

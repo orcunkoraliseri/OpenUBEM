@@ -157,11 +157,11 @@ The model is systematically validated against empirical benchmarks:
 > [!NOTE]
 > **Looking for the exhaustive 64 KB technical reference?**
 > The original unabridged engineering documentation with complete schemas, constant tables, HPC cluster SLURM scripts, and step-by-step diagnostic procedures is preserved intact:
-> 👉 **[Full Technical Reference & Architecture Manual (v1)](docs/docs_ACTIVE/README_progress/README_v1.md)**
+> 👉 **[Full Technical Reference & Architecture Manual (v1)](docs/docs_DONE/GENERAL/README_progress/README_v1.md)**
 
 Other essential resources:
 - [European & International Project Hub](docs/docs_ACTIVE/europeanLocations/BRIEF_european_locations_v5.md): Comprehensive methodology for European locations.
-- [Graphical Abstract Image Prompts](docs/docs_ACTIVE/README_progress/prompt_graphical_abstract_3d.md): Full prompt suite (§2.1, §2.2, §2.3) for generating OpenUBEM imagery.
+- [Graphical Abstract Image Prompts](docs/docs_DONE/GENERAL/README_progress/prompt_graphical_abstract_3d.md): Full prompt suite (§2.1, §2.2, §2.3) for generating OpenUBEM imagery.
 - [Graphic Summary Prompt Styles Guide](docs/docs_EXPLANATION/OpenUBEM_graphic_summary_prompt_styles.md): General principles for scientific illustration in UBEM.
 - [Dwelling Layout Rules](docs/docs_ACTIVE/europeanLocations/rules/): Architectural subdivision specifications.
 

@@ -218,7 +218,8 @@ variables:
 | `OPENUBEM_SIM_ENGINE` | `"auto"` | `"auto"`, `"energyplus"`, `"gpusim"` | `"auto"` routes supported buildings to the fastest `gpusim` backend (plus 5% EnergyPlus spot-checks) and fails closed to EnergyPlus 23.1 for unsupported objects; `"energyplus"` forces pure EnergyPlus. |
 | `OPENUBEM_GPUSIM_DEVICE` | `"auto"` | `"auto"`, `"cuda"`, `"mps"`, `"cpu"` | `"auto"` picks `cpu_rust` (`B < 200` on CUDA, `B < 1500` on macOS MPS) vs GPU for large `S0` batches, `cuda` for multi-zone `S1`–`S2b` when CUDA+CuPy exist (failing closed to EnergyPlus otherwise), and Rust CWBVH8 for exterior shading. |
 | `OPENUBEM_RUST_BACKEND` | `"auto"` | `"auto"`, `"on"`, `"shadow"`, `"off"` | `"auto"` activates `_openubem_rust` when compiled and falls back cleanly to pure Python otherwise; `"shadow"` dual-runs Python and Rust, logs diffs to `OPENUBEM_RUST_SHADOW_LOG`, and returns Python output. |
-| `OPENUBEM_RUST_EXTRUDER` | `"auto"` | `"auto"`, `"1"`/`"on"`, `"0"`/`"off"` | Controls the Rust 3D zone extruder (`openubem-extrude`) in `openubem/idf/surfaces.py`; falls back cleanly to `geomeppy` when disabled or uncompiled. |
+| `OPENUBEM_RUST_EXTRUDER` | `"0"` (since 2026-12-23) | `"auto"`, `"1"`/`"on"`, `"0"`/`"off"` | Controls the Rust 3D zone extruder (`openubem-extrude`) in `openubem/idf/surfaces.py`; falls back cleanly to `geomeppy` when disabled or uncompiled. |
+| `OPENUBEM_ROOF_SUN_FIX` | `"0"` | `"1"`/`"on"`, `"0"`/`"off"` | Gives every outdoor roof and ceiling its sun and wind after surface matching (`openubem/idf/surfaces.py`, FINDING 302). |
 | `OPENUBEM_GPUSIM_SPOT_CHECK_FRACTION` | `"0.05"` | float in `[0, 1]` | Deterministic fraction of `gpusim`-eligible buildings routed to EnergyPlus in `"auto"` mode for ongoing conformance verification. |
 | `OPENUBEM_EU_DISABLE_UNUSED_SIZING` | `"0"` | `"0"`, `"1"` | Guarded opt-in to skip unused annual sizing passes on `NoLimit` + `NoOA` EU IdealLoads cells. |
 

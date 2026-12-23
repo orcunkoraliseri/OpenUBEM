@@ -10,7 +10,15 @@
 
 ---
 
-## 🟢 START HERE — fresh manager session, updated 2026-10-24 local (handover to a new session; read only this box first)
+## 🟢 START HERE — fresh manager session, updated 2026-12-23 (handover to a new session; read only the newest entry first)
+
+**2026-12-23 — NEW 3D PAGES FOR ALL TEN CITIES, DONE AND AUDITED (newest).** Next free D-EU-170 / FINDING 303. Plan: `docs/docs_ACTIVE/europeanLocations/implementation/PLAN_eu-rust-3d-models-2026-12-22.md` (T01–T06 closed). Pages: `openubem/outputs/3D/eu_mesh/index.html` (local, not committed). 7,446 of 7,446 homes drawn from the simulated models; no simulation was run and no result changed.
+- **FINDING 300 closed (2026-12-23):** the owner chose the old wall builder as default; done. The Rust builder is also repaired and checked, but stays off. **FINDING 302:** the old builder marks most roofs as "no sun" in the published European and U.S. models. All 7,446 published homes are affected (counted 2026-12-23). Owner said yes on 2026-12-23: test, then fix all; a 160-home test is running on Google Cloud (steps: item 0 of the U.S. prompt). Fix ready behind `OPENUBEM_ROOF_SUN_FIX` (off). Bologna stays frozen. Details: debug references. Next free finding: 303.
+- **Before any commit:** leave out `openubem/outputs/3D/eu_mesh/` (local check files; the Cape Town one is internal, D-EU-160); git does not ignore it.
+- **State at hand-over (2026-12-23):** committed and pushed on 2026-12-23 at the owner's request, on the branch `roof-sun-fix-2026-12`. Two European tests and the corrected U.S. run are going on Google Cloud; start and follow them from the U.S. prompt only. The wall-builder ruling was answered on 2026-12-23 (old builder); default changed to `0` (`openubem/config.py:278`, `OPENUBEM_RUST_EXTRUDER`).
+- **Not tested:** the saved files in the Pascal editor itself (it may redraw some room outlines when loading), a real phone, Safari, Firefox.
+- **The corrected U.S. run (roofs with sun, 65,112 cases) is running on Google Cloud since 2026-12-23 17:30 UTC** (other arc: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-10-21.md`, START HERE 0). Do not start it again; a new session on it starts from that prompt.
+- **Still open from before:** Bologna copy for 6J (waits for 4J), Yerevan licence, Budapest brochure check, Seoul leftovers, FINDING 299 rounding.
 
 **2026-10-24 — FINDING 299: SHARED WALLS DEPEND ON CPU TYPE (4J Step 5, peer gsscanada-d7).** The node test was a geometry-only rebuild of 8 buildings, each built 3 times per node, with no code changed. Logs: `/speed-scratch/o_iseri/4J_esit/add09/logs/4J_esit_add09_s5_nodetest_*`, files under `/speed-scratch/o_iseri/4J_esit/nodetest_add09/`.
 - Rebuilds on the same node are bit-identical, and the hash seed has no effect.

@@ -236,6 +236,34 @@ Common rules for T15 and T16: no EnergyPlus run of any kind, local or remote; no
 - **How to test:** unit tests per new script on synthetic inputs (a 3-building, 2-cell set with one unchanged case; a missing case fails). Baseline rows of the output equal `paper_dhw-fix_summary_2026-10-21.json` (154.0969 kWh/m², 1,037,571.75 t, 8,139) within 1e-6 relative, computed now from the T01 table alone. `scenario_build.py` on a real local U.S. IDF if one exists (else a fixture): setback cell changes the thermostat schedule by the T09 amount (0.0556 K), baseline text untouched. Case list 56,973 rows, (cell, stem) unique, waves ≤ 10,000. `pytest tests/paper` passes; paste counts.
 - **Stop:** CP-6.
 
+### Part F — correct building files for the fast U.S. runs (manager, 2026-12-22). Run T19 before any Colab run.
+
+**Finding (manager check, 2026-12-22, pilot CSV against `paper_adopted_fleet_dhw-fix_per_building_2026-10-21.csv`, 1,367 of 1,367 matched).** Lighting comes from schedules only, so it must equal the adopted EnergyPlus value. It does for 914 of 961 `base` buildings, 0 of 345 `open35` and 11 of 61 `open38`. Cause: `scripts/gpusim/us_gpusim_runner.py:188` always opens the old Step-3 archive and never reads the `source` / `idf_path` columns of `paper_scenario_case_list_2026-10-21.csv`. Fleet effect: 542 of 8,139 buildings, 18.4 % of floor area, 20.6 % of energy. `base` files differ too: equipment is off by more than 1 % on 297 of 961 (249 SmallOffice), pooled heating 0.864 and cooling 0.942 of adopted. **The Stage 1 pilot (T18) is therefore not usable as it stands.** The adopted 154.10 kWh/m2 is EnergyPlus and is not affected.
+
+**What the fast runs can and cannot answer.** They model heating, cooling, lighting and equipment only. Fans, pumps, hot water, cooking and refrigeration are absent (52.1 of 158.2 kWh/m2 in the three pilot cells). They can give the *change* caused by a measure on the modelled uses. They cannot restate the fleet total, and no fast-run kWh replaces an EnergyPlus kWh (`CLAUDE.md`, hard rules).
+
+#### T19 — Read the right file for every building, and refuse to run otherwise
+- **What:** in `scripts/gpusim/us_gpusim_runner.py`, new required option `--idf-root <folder>` holding the three Speed folders `t07_resim_2026-09-09/idfs`, `open35_resim_2026-09-30_full/idfs`, `open38_fix_rerun_2026-09-30_full/idfs`. The file of each building is `idf_path` of the case list with the prefix `/speed-scratch/o_iseri/openubem/fleets/` replaced by `--idf-root`. `--idf-source legacy-archive` keeps the old behaviour for tests only and writes `idf_source=legacy-archive` in every output row.
+- **Fail closed:** a missing file, a duplicate, or a building absent from the case list stops the run before any simulation and lists the ids.
+- **Gate before simulation:** new sub-command `check-inputs`: for every building, yearly lighting and equipment from the compiled gains against the adopted table. Pass = within 1 % on both for at least 99 % of buildings, and every exception listed with its reason. `hourly-pilot` and `retrofit-scenarios` run the gate on their own selection first and stop when it fails (`--skip-input-gate` does not exist).
+- **Outputs:** add columns `idf_source`, `idf_sha256`, `idf_file`.
+- **Tests:** `tests/gpusim/test_us_idf_source.py`: right file per source; missing file stops; wrong file (one-fifth lighting) fails the gate; legacy flag labels rows. Existing `tests/gpusim/test_us_gpusim_adaptation.py` and `test_isolation.py` still pass.
+- **Also:** register the error in `docs/docs_EXPLANATION/OpenUBEM_debug_References.md` in the house format.
+
+#### T19b — Read the last 542 buildings, compare like with like, keep per-building results
+- **Measured (manager, 2026-12-22, corrected Speed files in `~/Desktop/openubem_idfs`, all 8,139):** lighting equals the adopted value on every building that compiles. Gate 4,271 pass. Two causes only. (1) 542 do not compile: `GENERATOR:PVWATTS` in all 457 `open35` and 85 `open38`; the 85 also carry one `ZONELIST`, used in field 2 of `ELECTRICEQUIPMENT` / `GASEQUIPMENT` (end-use `Cooking`, method Watts/Area). (2) The other failures are lifts: the adopted `equipment_eui_kwh_m2` holds all electric equipment except lifts (`General`, electric `Cooking`, `Refrigeration`); `Elevators` is a separate end use (corrected 2026-12-22). 120 of 120 sampled failures have a lift, 0 of 120 passes do.
+- **Do, `openubem/gpusim/us_adapter.py`:** add `GENERATOR:` and `ELECTRICLOADCENTER:` to `_STRIP_PREFIXES` (generation does not change a load). Expand every object that names a `ZONELIST` into one copy per zone with unique names and the same numbers (EnergyPlus rule: Watts/Area uses each zone's own area; EquipmentLevel applies to each zone), then drop the list. A list that names an unknown zone, or a `ZONELIST` used by a type that is not `LIGHTS`, `PEOPLE`, `ELECTRICEQUIPMENT`, `GASEQUIPMENT`, `ZONEINFILTRATION:DESIGNFLOWRATE` or `ZONEVENTILATION:DESIGNFLOWRATE`, raises.
+- **Do, gate:** compare `equipment` as all electric equipment except lifts: `General`, electric `Cooking` and other electric plug loads such as `Refrigeration` (corrected 2026-12-22). Gas is not compared. Write lifts, electric cooking and other electric in their own columns as information. No tolerance change.
+- **Do, `retrofit-scenarios`:** also write `us_gpusim_retrofit_buildings.csv`, one row per building and scenario (all energy columns, `changed` true/false, `idf_source`, `idf_file`, `idf_sha256`, `engine`, `vintage`), appended and flushed after each batch, with a `.partial` name until the run ends. `--resume` skips batches already complete in the partial file and refuses when the building list, scenarios or file hashes differ. `buildings_changed` in a city row counts that city only (today it repeats the fleet count).
+- **Pass line:** `check-inputs` on all 8,139 with the real files: at least 99 % pass, every exception explained. Pooled summary recomputed from the per-building file equals `us_gpusim_retrofit_carbon.csv`.
+- **Tests:** solar objects stripped with identical loads; zone list expanded (two zones, both methods); unknown zone raises; lift excluded from the gate; resume gives the same file as one uninterrupted run; city changed-count.
+
+#### T20 — Bring the building files from Speed and pass the gate
+- **What:** manager or owner copies the three folders (login node: `tar` and copy only). Then `check-inputs` on all 8,139, then the pilot cells again locally or on Colab, and compare heating and cooling with the adopted values per building type.
+
+#### T21 — The Colab run
+- **What:** repack the code, a timed sample first (200 buildings x 8 cells on a T4), then the full 8,139 x 8. Report the measured time, never a guess. Stop the runtime right after.
+
 ## 7. Stop-and-report points
 
 - **CP-1 (after T07):** report the re-scored city errors and R² (T02) next to the old ones, the exclusion totals, and whether flat-level `.sql` files exist. The manager also explains the LA hot-water jump found in T02 (median 33.6 → 65.8 kWh/m² for LA apartments, LA error −3.6 % → +23.8 %) before any LA number is shown as final. *Explained by the manager 2026-10-21:* the older run predates the district-heating fix (`docs/docs_DONE/openings/extra/FIX_open-61_district-heating.md:6-27`), which added the district hot water that used to be dropped; apartment hot water roughly doubles in all three cities (LA 33.6 → 65.8, NYC 43.2 → 80.5, Austin 31.4 → 61.4 kWh/m², medians), not only in LA. *Amended 2026-10-21 after a read-only check:* the district part is a second copy of the same hot-water draw (`openubem/idf/dhw.py:116-149`), so it is likely a double count in every building; without it the adopted pooled figure would be about 154.1 instead of 171.38 kWh/m². Logged `[OPEN]` in `docs/docs_EXPLANATION/OpenUBEM_debug_References.md`; owner ruling needed before any U.S. number is restated. Manager decides what, if anything, is restated. No doc is edited before this.
@@ -246,6 +274,7 @@ Common rules for T15 and T16: no EnergyPlus run of any kind, local or remote; no
 - **CP-4 (after T11):** all tests, all artifacts, manager audit.
 - **CP-5 (after T15):** report the three chosen cells (buildings, EUI vs city), the meter names and where each was confirmed, test counts, staged-file list. Manager audits, then dispatches T16.
 - **CP-6 (after T16):** report case-list size per wave, the baseline check against the JSON, test counts. Manager audits. Both runs then wait for the owner's go; at go the manager lists the Speed source folders first.
+- **CP-7** (Part F, after T19): tests and a small real sample, before T20. **CP-8** (after T20): the gate result on 8,139 and the pilot comparison, before any Colab spend.
 
 ## 8. Progress log
 
@@ -445,3 +474,76 @@ Common rules for T15 and T16: no EnergyPlus run of any kind, local or remote; no
   - Steady-state local benchmark (`100 nyc_centre buildings × 8 cells = 800 runs`): preparation dropped from `144.6 ms/run` to **`7.06 ms/run`** (**20.5× speedup**; `4.61 s` parallel compile+shade+deltas + `0.83 s` pack once + `0.205 s` patch all 7 cells).
   - CLI smoke test (`4 buildings × 8 cells = 32 runs`): passed (`0.0%` -> `100.0%`, valid `progress.json` and `us_gpusim_retrofit_carbon.csv`).
 - **Handoff state (2026-11-29 23:13 +03:00):** Owner interrupted the old unoptimized Colab Pro+ T4 Stage 2 run (`KeyboardInterrupt`), `runtime.unassign()` ran cleanly (zero GPU drain), and Drive folder `15e4TCShIbyELPAiOwihbi1kBQG3sZV_4` is confirmed empty. Optimized local code has not yet been uploaded to Drive. Next session (on owner go-ahead) repacks `openubem_us_code.tar.gz` (`1Tw_y1OJi__-hUXUip7exEgheEs47jw5z`) + updates notebook (`1dDb4OkS6Q5iSfE-AzHyUS6ayx71JYrBi`), measures real end-to-end Colab T4 throughput on a small sample before quoting ETA, and runs the 20.5× faster Stage 2 with live Drive `progress.json` heartbeats. No git commit made.
+
+#### T19 — Read the right file for every building, and refuse to run otherwise — completed 2026-12-22
+
+- **Artifacts:**
+  - `scripts/gpusim/us_gpusim_runner.py`: `--idf-root`, `--idf-source` (`case-list` default, `legacy-archive` for tests), fail-closed file resolution (lines 175-244), input gate (lines 504-683), `check-inputs` (lines 686-719), columns `idf_source`, `idf_sha256`, `idf_file`.
+  - New `tests/gpusim/test_us_idf_source.py` (8 tests).
+  - One entry in §13 of `docs/docs_EXPLANATION/OpenUBEM_debug_References.md`.
+  - Gate outputs per run: `us_gpusim_input_gate_buildings.csv` (all buildings) and `us_gpusim_input_gate_exceptions.csv`.
+- **Deviations / readings of the plan:**
+  - The gate also runs with `legacy-archive`, because no skip path exists.
+  - `--idf-root` is required except with `legacy-archive`.
+  - "Duplicate" covers: a building twice in the selection, two different case-list files for one building, one file shared by two buildings.
+  - `idf_sha256` and `idf_file` are only in per-building files (pilot buildings, gate). The pooled files (hourly profiles, retrofit carbon) carry `idf_source` only, joined with `|` when mixed. `retrofit-scenarios` has no per-building output apart from the gate CSV.
+  - CP-7 sample: no Austin weather file on this Mac, so the New York file was copied under the Austin name in a temp folder. Lighting and equipment come from schedules; the gate values match the 2026-11 pilot (real Austin weather) within 0.00003 kWh/m2 on 30 of 30.
+- **Test status:** `test_us_idf_source.py` 8 passed; `test_us_gpusim_adaptation.py` + `test_isolation.py` 13 passed.
+- **CP-7 sample (old Step-3 archive, `austin_centre`, first 20 `base` and first 10 `open35` of the adopted table, population 30):** `base` 15 pass / 5 fail; `open35` 0 pass / 10 fail. Gate verdict FAIL on all 30 (50.0 %) and also on the 20 `base` alone (75.0 %, 99 % required). This proves the gate, not the corrected files, which are not on this Mac.
+- **Notes:**
+  - Base exceptions: two HighriseApartment at -97.8 % (the old file has one zone, multiplier 1), one SmallOffice equipment +58.7 %, two others up to +813.8 % on equipment. Cause on the corrected files is not checked (T20).
+  - T20 needs the three Austin / Los Angeles / New York weather files where `check-inputs` runs (`--weather-dir`); only New York is here.
+  - `scripts/colab/openubem_us_gpusim_colab.ipynb` still calls the runner without `--idf-root` and will now stop; to be updated with T21 (not in T19).
+  - The process-pool path of the gate was exercised with an in-process stand-in only (`--workers 1` for real runs here).
+
+#### T19b — Read the last 542 buildings, compare like with like, keep per-building results — completed 2026-12-22, pass line met after the manager's ruling (below)
+
+- **Artifacts:**
+  - `openubem/gpusim/us_adapter.py`: `GENERATOR:` / `ELECTRICLOADCENTER:` stripped; `ZONELIST` expanded per zone, raises on unknown zone or other user type (lines 47-59, 105-189). No kernel, physics or packing change.
+  - `scripts/gpusim/us_gpusim_runner.py`: gate on end use `General` with `compiled_lift_`, `compiled_electric_cooking_` and `compiled_other_electric_eui_kwh_m2` columns (lines 538-710); `us_gpusim_retrofit_buildings.csv`, `.partial`, `--resume`, per-city `buildings_changed` (lines 1086-1467, 1514).
+  - `tests/gpusim/test_us_idf_source.py` (lines 270-476, 7 new tests); three entries in `docs/docs_EXPLANATION/OpenUBEM_debug_References.md` §13.
+- **[SUPERSEDED 2026-12-22 by the ruling below] Gate on all 8,139 buildings (corrected files, `gpusim-adapted-2026-11-29`, adopted table `paper_adopted_fleet_dhw-fix_per_building_2026-10-21.csv`):** FAIL, 8,010 pass (98.4 %, 99 % required). `base` 7,553 / 44 fail, `open35` 457 / 0, `open38` 0 / 85. No compile failure, no lighting exception. All 129 exceptions are equipment.
+- **[RESOLVED 2026-12-22] CONFLICT, manager to decide:** T19b says "compare `equipment` on end-use `General` only" and "Measured ... the adopted `equipment_eui_kwh_m2` holds end-use `General` only; `Elevators` and `Cooking` are separate end uses." The files say otherwise. The adopted column also holds electric cooking and `Refrigeration` electric equipment:
+  - 16 exceptions (3 `base`, 13 `open38`) have electric cooking only; `General + Cooking` matches 16 of 16 within 1 %.
+  - 113 exceptions (41 `base`, 72 `open38`) have both; `General + Cooking + Refrigeration` matches 113 of 113 within 1 %.
+  - `openubem/results/parser.py` docstring: "elec cooking in equipment".
+  - The rule was left as written; no tolerance change.
+- **Resume:** on 4 `nyc_urban` buildings (`base` 2, `open35` 2; 2 scenarios; CPU; 6 workers), a run killed after batch 1 of 2 and resumed gave the per-building file and the carbon file byte-identical to the uninterrupted run. Pooled values recomputed from the per-building file equal the carbon CSV (difference 0, 4 rows).
+- **Deviations / readings of the plan:**
+  - Third column `compiled_other_electric_eui_kwh_m2` (113 buildings with `Refrigeration` electric equipment, not named in T19b).
+  - Gate compiles a building once more per extra end use; `general_model.py` unchanged.
+  - `--resume` also refuses when weather files, measure settings, engine, vintage, device backend or shading differ. A sidecar `us_gpusim_retrofit_buildings.csv.partial.json` holds these and is removed at the end.
+  - Per-building file also has a `population` column.
+  - Without `--resume`, an existing partial file is overwritten.
+- **Test status:** `test_us_idf_source.py` 15 passed; `test_us_gpusim_adaptation.py` 10; `test_isolation.py` 3; `test_compile.py` 4; `test_m7_s2a_s3_s2b.py` 4.
+- **Notes:** `--resume` on Colab needs the output folder to survive the runtime; not handled here (T21). CUDA path of the per-building file not run.
+- **Manager ruling and final gate (2026-12-22):** `equipment` is all electric equipment except lifts (`General`, electric `Cooking`, other electric such as `Refrigeration`); gas not compared; tolerance and 99 % line unchanged. T19b plan text corrected; debug-reference entry closed.
+  - `check-inputs` on all 8,139 (corrected files, `gpusim-adapted-2026-11-29`, adopted table `paper_adopted_fleet_dhw-fix_per_building_2026-10-21.csv`): PASS, 8,139 of 8,139 (100 %), 0 exceptions. `base` 7,597 / 7,597, `open35` 457 / 457, `open38` 85 / 85. Worst difference 0.071 % on lighting and on equipment.
+  - Code: `scripts/gpusim/us_gpusim_runner.py` lines 577, 585-586, 609-611; test `test_electric_cooking_counts_in_the_gate_and_lift_does_not` (`tests/gpusim/test_us_idf_source.py` from line 359).
+  - Tests: `test_us_idf_source.py` 15 passed; `test_us_gpusim_adaptation.py` 10; `test_isolation.py` 3.
+
+#### T20 — Files, gate and pilot comparison — completed 2026-12-23 (manager); gate PASS, comparison NOT good enough for savings (FINDING 301)
+- **Gate:** 8,139 of 8,139 (T19b); again 200 of 200 on Colab for the sample.
+- **Sample:** 200 buildings, 12 cells, 3 cities, Colab T4 (`backend=cuda`), engine `gpusim_s2b_ideal_loads`; session closed after the download. Fast / adopted EnergyPlus, kWh/m2, area-weighted: heating 30.2 / 31.7, cooling 20.4 / 19.0, lighting 25.3 / 25.3.
+- **By type (heating; cooling):** SmallOffice 48.0 / 28.4; 22.8 / 18.4. MidriseApartment 19.9 / 21.2; 8.9 / 5.3. OpenUBEMUnknown 19.8 / 22.6; 26.4 / 16.3. MediumOffice 45.7 / 49.1; 27.8 / 18.0. LargeOffice 33.1 / 38.1; 19.1 / 21.8. Per building, median ratio: heating 1.21, cooling 1.44.
+- **Why (FINDING 301), read in the 200 building files:** (1) the fast tool has no fresh air: all 200 files ask for 0.01 m3/s per person (`HVACTemplate:Zone:*`, `Flow/Person`), and `openubem/gpusim/us_adapter.py:211-228` replaces the zone template by ideal loads without it. (2) All 80 SmallOffice files hold a heat pump (rated COP 2.75, gas backup 0.84, off below -8 C); `scripts/gpusim/us_gpusim_runner.py:835-856` takes "Gas, 0.84" from `hvac_cop_by_archetype.json`. SmallOffice is 3,495 of 8,139 buildings, 6.2 % of floor area. The two errors pull in opposite directions: with the rated COP the SmallOffice heating would be 14.7, not 48.0, against 28.4. The close pooled total is therefore partly chance. (3) Not proven, likely: cooling is too high because the outside-air economizer of the files is also dropped.
+- **Consequence:** a savings run would carry a wrong heating response in every building and a wrong fuel (so wrong carbon) in 43 % of them.
+
+#### T21 — The full fast run — NOT RUN (manager decision, 2026-12-23)
+- **Reason 1, accuracy:** FINDING 301.
+- **Reason 2, time (measured):** 832 s for 200 buildings x 1 scenario on a T4, so about 75 h for 8,139 x 8. Each building is one GPU thread, and every day waits for the largest building (221 zones).
+- **Same sample on the Mac processor (`--device cpu --workers 8`, lowest priority, other jobs running):** 426 s, half the T4 time, so about 39 h for the full run at that pace. Here too one core waits for the largest building at the end. Processor and T4 results are not identical: pooled heating load +0.04 %, pooled cooling load +0.79 %; 10 of 200 buildings differ by more than 1 % on cooling and 9 on heating, worst cooling 48 %. Cause not looked at; check it before any use of the fast tool.
+- **Better route, already prepared (T16, D-IMP-07 a):** 56,973 EnergyPlus cases on Speed. The same 8,139 buildings took 42 s each on average (`sacct` job 1315099, 8,139 completed, longest 5,390 s): 56,973 x 42 / 32 = 74,800 s, about 21 h with 32 at a time, less if unchanged cases are skipped, more when other projects use the 32 places. ~~Waits for the owner's go (CP-6); nothing submitted.~~ **Superseded 2026-12-23: owner chose Google Cloud instead of Speed; see T10 below.**
+- **If the fast tool is wanted later:** first add fresh air, the economizer and the heat pump read from each building file, then compare savings (not only totals) with a small EnergyPlus set.
+
+#### T10 — Savings run on the adopted baseline — IN PROGRESS, started 2026-12-23 09:51 UTC (manager)
+
+- **Owner's go (CP-6, savings run only):** 2026-12-23. Not Speed, not Colab; the owner's free Google Cloud credit. The hourly run (T08) still needs its own yes.
+- **What runs:** all 56,973 cases of `paper_scenario_case_list_2026-10-21.csv` with EnergyPlus 23.1.0-87ed9199d4, same steps as `scripts/cluster/paper_scenario_rerun.sbatch` (`scenario_build.build`, skip if unchanged, ExpandObjects, EnergyPlus, `scenario_build.parse_one`). One c2d-standard-32 Spot machine, up to 32 cases at once within a 108 GB memory limit, resume from `log.csv`.
+- **Test before launch, same machine:** 186 of 186 rc 0, 0 severe, 744 s. 46 of 46 baselines (37 base, 5 open35, 4 open38) equal the adopted totals: pooled difference -3.2e-10, largest single difference 1.1e-08.
+- **Share of test cases changed by the measure (20 each):** infiltration 9, lighting 8, lighting+infiltration 12, setback 18, lighting+setback 18, setback+infiltration 20, all three 20. Unchanged cases skip EnergyPlus.
+- **Largest building (8.76 MB, `way_427278443`):** finished in four measures, 1,604 to 1,824 s, 15.5 GB each, 0 severe.
+- **Status 10:34 UTC:** 7 of 56,973, 0 failed. Expected total 26.5 to 27.4 h, from a simulation of the queue with the measured timings.
+- **Launch deviation:** the first start at 09:49 UTC did nothing because the results folder was missing; the script was fixed and restarted. No case was lost or run twice.
+- **Earlier read-only check of Speed (03:21 EST), for the record:** all needed files were there; nothing was submitted.
+- **Still to do:** download, full check, delete the machine, `scripts/paper/retrofit_carbon.py`, audit. Steps are in the manager prompt.

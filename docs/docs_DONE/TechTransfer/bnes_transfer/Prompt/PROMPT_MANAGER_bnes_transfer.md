@@ -8,7 +8,7 @@ You are the **manager** of the OpenUBEM B-NES feature-transfer & Rust accelerati
 
 ## START HERE
 
-1. Read `docs/docs_ACTIVE/bnes_transfer/PLAN_bnes-feature-transfer-implementation.md` §1 hard rules, §2 file layout, and §7 progress log (`T08`–`T17`).
+1. Read `docs/docs_DONE/TechTransfer/bnes_transfer/PLAN_bnes-feature-transfer-implementation.md` §1 hard rules, §2 file layout, and §7 progress log (`T08`–`T17`).
 
 ## Status (2026-12-15)
 
@@ -28,9 +28,9 @@ You are the **manager** of the OpenUBEM B-NES feature-transfer & Rust accelerati
 
 ## First actions when the owner returns
 
-1. **Optional follow-ups when the owner returns:** offer optional CLI/pipeline flag wiring (preserving Stage 1–5 default parity) or archiving `docs/docs_ACTIVE/bnes_transfer/` per `CLAUDE.md` once signed off.
+1. **Optional follow-ups when the owner returns:** offer optional CLI/pipeline flag wiring (preserving Stage 1–5 default parity) or archiving `docs/docs_DONE/TechTransfer/bnes_transfer/` per `CLAUDE.md` once signed off.
 2. **Pre-existing local environment note (untouched):** `tests/test_microclimate_svf.py` and `tests/test_microclimate_shadow.py` currently fail (`8` tests) due to `rasterio 1.4.1` returning `np.float64` from `rowcol()` under `numpy 2.3.5` (pre-existing, outside `bnes_transfer` scope — do not alter unless the owner asks).
-3. **Optional cleanups / extensions if requested later:** wrap `openubem/viz/explorer_bundle.py` inline HTML/CSS string lines `> 88` chars if strict linter compliance is wanted across Wave 1 UI templates, or archive `docs/docs_ACTIVE/bnes_transfer/` per `CLAUDE.md` once signed off.
+3. **Optional cleanups / extensions if requested later:** wrap `openubem/viz/explorer_bundle.py` inline HTML/CSS string lines `> 88` chars if strict linter compliance is wanted across Wave 1 UI templates, or archive `docs/docs_DONE/TechTransfer/bnes_transfer/` per `CLAUDE.md` once signed off.
 
 ## Hard limits
 

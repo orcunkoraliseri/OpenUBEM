@@ -18,13 +18,13 @@ Workspace root: /Users/orcunkoraliseri/Desktop/OpenUBEM
 Remote GitHub: https://github.com/orcunkoraliseri/OpenUBEM.git (branch: main)
 
 Read the master handoff document at:
-/Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/README_progress/Prompt/PROMPT_MANAGER_handoff.md
+/Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_DONE/GENERAL/README_progress/Prompt/PROMPT_MANAGER_handoff.md
 
 Current Project Status:
 1. The GitHub README has been completely upgraded to v2: concise, highly visual, and presentation-ready, featuring the realistic 3D pipeline graphical abstract and an interactive 9-neighbourhood axonometric gallery.
-2. The original 64 KB technical reference is preserved intact at docs/docs_ACTIVE/README_progress/README_v1.md.
+2. The original 64 KB technical reference is preserved intact at docs/docs_DONE/GENERAL/README_progress/README_v1.md.
 3. 18 high-resolution 3D neighbourhood axonometrics (structural height + EnergyPlus heating EUI heatmaps) have been rendered across 9 European/international sites and published to docs/images/neighbourhoods/ on GitHub main.
-4. A full suite of publication-ready image generation prompts in 3 styles (§2.1, §2.2, §2.3) is documented in docs/docs_ACTIVE/README_progress/prompt_graphical_abstract_3d.md.
+4. A full suite of publication-ready image generation prompts in 3 styles (§2.1, §2.2, §2.3) is documented in docs/docs_DONE/GENERAL/README_progress/prompt_graphical_abstract_3d.md.
 5. Dual-licensing under Apache 2.0 OR MIT is established across the repository (`LICENSE`, `LICENSE-APACHE`, `LICENSE-MIT`, and `pyproject.toml` SPDX metadata), including explicit attributions for third-party geographic data (OpenStreetMap ODbL, national Cadastre registers).
 6. All updates are live on GitHub (commit 97327da).
 
@@ -55,7 +55,7 @@ During a live project walkthrough, the owner identified that the GitHub landing 
 ## 2. Detailed Breakdown of Completed Work
 
 ### Phase 1: Archiving the Full Technical Documentation (v1)
-- **Target File**: [`docs/docs_ACTIVE/README_progress/README_v1.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/README_progress/README_v1.md)
+- **Target File**: [`docs/docs_DONE/GENERAL/README_progress/README_v1.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_DONE/GENERAL/README_progress/README_v1.md)
 - **Status**: 100% byte-for-byte exact preservation of the original 64,148-byte documentation.
 - **Contents Preserved**: All 16 original sections, comprehensive parameter tables, building classification taxonomies, HVAC system families, input provenance flag definitions, HPC cluster SLURM scripts, step-by-step troubleshooting, and full testing procedures.
 - **Cross-Linking**: Explicitly referenced at the top and bottom of the new v2 README.
@@ -78,7 +78,7 @@ During a live project walkthrough, the owner identified that the GitHub landing 
 ---
 
 ### Phase 3: Authoring the Image Generation Prompts Suite
-Saved in [`docs/docs_ACTIVE/README_progress/prompt_graphical_abstract_3d.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/README_progress/prompt_graphical_abstract_3d.md) and [`docs/docs_ACTIVE/europeanLocations/prompts/prompt_openubem_pipeline_graphical_abstract.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/europeanLocations/prompts/prompt_openubem_pipeline_graphical_abstract.md).
+Saved in [`docs/docs_DONE/GENERAL/README_progress/prompt_graphical_abstract_3d.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_DONE/GENERAL/README_progress/prompt_graphical_abstract_3d.md) and [`docs/docs_ACTIVE/europeanLocations/prompts/prompt_openubem_pipeline_graphical_abstract.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/europeanLocations/prompts/prompt_openubem_pipeline_graphical_abstract.md).
 
 Contains ready-to-paste prompts formatted for Midjourney v6, DALL-E 3, Gemini Imagen 3, or Stable Diffusion:
 1. **Prompt 1: §2.2 3D Axonometric Realistic**:
@@ -123,7 +123,7 @@ Developed an automated headless rendering script leveraging Google Chrome (`/App
 
 ### Phase 5: Authoring the New README (v2)
 - **Deployed File**: [`README.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/README.md)
-- **Local Progress Mirror**: [`docs/docs_ACTIVE/README_progress/README_v2.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/README_progress/README_v2.md)
+- **Local Progress Mirror**: [`docs/docs_DONE/GENERAL/README_progress/README_v2.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_DONE/GENERAL/README_progress/README_v2.md)
 - **Key Sections**:
   1. **Hero Header**: Badges, concise 2-sentence mission statement, and Figure 1 (3D Graphical Abstract).
   2. **Core Highlights**: Physics-based, true geometry without shoebox proxies, dwelling-level stratification, global coverage.
@@ -133,7 +133,7 @@ Developed an automated headless rendering script leveraging Google Chrome (`/App
   6. **Quick Start**: 3 commands (install, simulate, launch viewer).
   7. **Interactive 3D Digital Twin Viewer**: Features of the zero-dependency browser viewer.
   8. **Validation & Grounding**: NYC LL84, CBECS 2018, and LA EBEWE empirical validation summaries.
-  9. **Documentation Map**: Prominent alert box directing to `docs/docs_ACTIVE/README_progress/README_v1.md`.
+  9. **Documentation Map**: Prominent alert box directing to `docs/docs_DONE/GENERAL/README_progress/README_v1.md`.
 
 ---
 
@@ -159,7 +159,7 @@ Developed an automated headless rendering script leveraging Google Chrome (`/App
   - Authored root [`LICENSE`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/LICENSE) explaining user choice, inbound contribution terms, and upstream geographic data licensing.
   - Detailed third-party data licenses: OpenStreetMap (ODbL 1.0), national cadastral portals (IGN France, Sedecatastro Spain, UK OS, Stadt Wien, Ville de Montréal), ERA5/ECMWF Copernicus, and EnergyPlus BSD-3.
   - Configured [`pyproject.toml`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/pyproject.toml) with PEP 621 SPDX identifier `license = { text = "Apache-2.0 OR MIT" }` and PyPI classifiers.
-  - Updated [`README.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/README.md) and mirror [`README_v2.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_ACTIVE/README_progress/README_v2.md) with interactive license badges and explicit dual links.
+  - Updated [`README.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/README.md) and mirror [`README_v2.md`](file:///Users/orcunkoraliseri/Desktop/OpenUBEM/docs/docs_DONE/GENERAL/README_progress/README_v2.md) with interactive license badges and explicit dual links.
   - Atomically committed and pushed directly to GitHub `main` (commit `82693b2`).
 
 ---

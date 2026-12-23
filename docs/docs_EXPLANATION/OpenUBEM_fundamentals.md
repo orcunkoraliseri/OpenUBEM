@@ -86,7 +86,7 @@ next stage reads, so any stage can be re-run on its own.
   (`openubem-schema`), and 3D zone extrusion (`openubem-extrude`, **1.7×**).
 - **Automatic cross-platform fastest-backend selection (`openubem/gpusim/dispatch.py`)** —
   enabled by default (`OPENUBEM_SIM_ENGINE="auto"`, `OPENUBEM_GPUSIM_DEVICE="auto"`,
-  `OPENUBEM_RUST_BACKEND="auto"`, `OPENUBEM_RUST_EXTRUDER="auto"`). At runtime OpenUBEM probes
+  `OPENUBEM_RUST_BACKEND="auto"`, `OPENUBEM_RUST_EXTRUDER="auto"`; the last one is `"0"` since 2026-12-23, FINDING 300/302). At runtime OpenUBEM probes
   OS, CPU cores, `_openubem_rust`, PyTorch CUDA/MPS, and CuPy and chooses the empirically fastest
   valid backend automatically:
   - **1,000 single-zone (`S0`) buildings:** on macOS Apple Silicon, **Rust multi-core CPU

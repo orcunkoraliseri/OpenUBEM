@@ -65,7 +65,7 @@
 - `tests/test_cache_guard_and_explorer.py`
 - `tests/test_rust_bnes_wave2.py`
 - `tests/test_glue_calibration.py`
-- `docs/docs_ACTIVE/bnes_transfer/Prompt/PROMPT_MANAGER_bnes_transfer.md`
+- `docs/docs_DONE/TechTransfer/bnes_transfer/Prompt/PROMPT_MANAGER_bnes_transfer.md`
 
 ---
 
@@ -127,7 +127,7 @@ Core runtime: `numpy`, `scipy`, `pandas`, `scikit-learn`, `torch` (optional GPU/
 ## 7. Progress Log
 
 #### T01 - Master Plan Document - completed 2026-12-15
-- **Artifacts:** `docs/docs_ACTIVE/bnes_transfer/PLAN_bnes-feature-transfer-implementation.md`.
+- **Artifacts:** `docs/docs_DONE/TechTransfer/bnes_transfer/PLAN_bnes-feature-transfer-implementation.md`.
 - **Test status:** N/A (documentation).
 
 #### T02 - Track 1: Indoor Comfort, Overheating & Mould Risk - completed 2026-12-15
@@ -201,5 +201,5 @@ Core runtime: `numpy`, `scipy`, `pandas`, `scikit-learn`, `torch` (optional GPU/
 - **Scoped git audit:** Zero protected/frozen paths modified; `Cargo.toml` and `Cargo.lock` unchanged; all changes staged, committed, and pushed to `origin/main` via explicit scoped `git add`.
 
 #### T17 - Plan & Manager Prompt Handoff Update - completed 2026-12-15
-- **Artifacts:** `docs/docs_ACTIVE/bnes_transfer/PLAN_bnes-feature-transfer-implementation.md`, `docs/docs_ACTIVE/bnes_transfer/Prompt/PROMPT_MANAGER_bnes_transfer.md`, `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-10-21.md`.
+- **Artifacts:** `docs/docs_DONE/TechTransfer/bnes_transfer/PLAN_bnes-feature-transfer-implementation.md`, `docs/docs_DONE/TechTransfer/bnes_transfer/Prompt/PROMPT_MANAGER_bnes_transfer.md`, `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-10-21.md`.
 - **Git delivery:** Committed and pushed to `origin/main` on `2026-12-15` with zero protected paths or `Cargo.toml`/`Cargo.lock` modified.
