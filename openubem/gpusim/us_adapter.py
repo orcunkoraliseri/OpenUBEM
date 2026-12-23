@@ -44,6 +44,18 @@ _STRIP_PREFIXES: tuple[str, ...] = (
     "HVACTEMPLATE:PLANT:",
     "HVACTEMPLATE:SYSTEM:",
     "REFRIGERATION:",
+    "GENERATOR:",
+    "ELECTRICLOADCENTER:",
+)
+_ZONELIST_USER_TYPES: frozenset[str] = frozenset(
+    {
+        "LIGHTS",
+        "PEOPLE",
+        "ELECTRICEQUIPMENT",
+        "GASEQUIPMENT",
+        "ZONEINFILTRATION:DESIGNFLOWRATE",
+        "ZONEVENTILATION:DESIGNFLOWRATE",
+    }
 )
 
 _MEASURE_ALIASES: dict[str, str] = {
@@ -90,8 +102,34 @@ def _should_strip_for_gpusim(obj_type: str) -> bool:
     return False
 
 
+def _zone_lists(
+    objects: list[ParsedIdfObject], zone_names: list[str]
+) -> dict[str, list[str]]:
+    zones = {name.casefold(): name for name in zone_names}
+    lists: dict[str, list[str]] = {}
+    for obj in objects:
+        if obj.obj_type != "ZONELIST":
+            continue
+        list_name = _field(obj, 0)
+        members: list[str] = []
+        for raw in obj.fields[1:]:
+            member = raw.strip()
+            if not member:
+                continue
+            if member.casefold() not in zones:
+                raise ValueError(
+                    f"ZoneList {list_name!r} names unknown zone {member!r}"
+                )
+            members.append(zones[member.casefold()])
+        lists[list_name.casefold()] = members
+    return lists
+
+
 def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
-    """Strip packaged/plant HVAC & DHW objects and emit IdealLoads per zone.
+    """Strip HVAC, DHW and generation objects and emit IdealLoads per zone.
+
+    Objects naming a ``ZoneList`` become one copy per zone, and the list is
+    dropped.
 
     Args:
         idf_text: Raw EnergyPlus IDF text built for U.S. archetypes.
@@ -100,6 +138,10 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
         Tuple ``(adapted_idf_text, summary_counts)`` where ``summary_counts``
         reports ``zones``, ``thermostats``, ``stripped_objects``, and
         ``ideal_loads_emitted``.
+
+    Raises:
+        ValueError: A ``ZoneList`` names an unknown zone, or is used by an
+            object type that cannot be expanded.
     """
     objects = parse_expidf(idf_text)
     thermostat_names: dict[str, str] = {}
@@ -121,7 +163,30 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
         elif obj.obj_type == "HVACTEMPLATE:ZONE:IDEALLOADSAIRSYSTEM":
             has_ideal_loads = True
 
+    zone_lists = _zone_lists(objects, zone_names)
+
     for obj in objects:
+        if obj.obj_type == "ZONELIST":
+            continue
+        if zone_lists:
+            if obj.obj_type in _ZONELIST_USER_TYPES:
+                members = zone_lists.get(_field(obj, 1).casefold())
+                if members is not None:
+                    for zone in members:
+                        fields = [f"{zone} {_field(obj, 0)}", zone, *obj.fields[2:]]
+                        kept_blocks.append(_format_idf_object(obj.raw_type, fields))
+                    continue
+            else:
+                used = [
+                    f.strip()
+                    for f in obj.fields[1:]
+                    if f.strip().casefold() in zone_lists
+                ]
+                if used:
+                    raise ValueError(
+                        f"ZoneList {used[0]!r} is used by unsupported object type "
+                        f"{obj.raw_type}"
+                    )
         if _should_strip_for_gpusim(obj.obj_type):
             stripped_count += 1
             if obj.obj_type.startswith("HVACTEMPLATE:ZONE:") and len(obj.fields) >= 2:

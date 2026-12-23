@@ -89,7 +89,7 @@ pub fn shell_signed_volume(surfaces: &[ExtrudedSurface]) -> f64 {
     vol6 / 6.0
 }
 
-fn to_geo_polygon(outer: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> Polygon<f64> {
+pub(crate) fn to_geo_polygon(outer: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> Polygon<f64> {
     let mut ext: Vec<Coord<f64>> = outer.iter().map(|&p| Coord { x: p[0], y: p[1] }).collect();
     if let Some(&first) = ext.first() {
         ext.push(first);
@@ -109,7 +109,7 @@ fn to_geo_polygon(outer: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> Polygon<f64> {
 }
 
 /// Decompose a possibly-holed polygon into convex/simple EnergyPlus-safe horizontal patches.
-fn decompose_horizontal_patches(
+pub(crate) fn decompose_horizontal_patches(
     outer: &[[f64; 2]],
     holes: &[Vec<[f64; 2]>],
 ) -> Vec<Vec<[f64; 2]>> {

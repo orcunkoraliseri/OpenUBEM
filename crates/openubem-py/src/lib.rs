@@ -6,6 +6,7 @@
 
 mod extrude_ffi;
 mod idf_ffi;
+mod mesh_ffi;
 mod microclimate_ffi;
 mod results_ffi;
 mod schema_ffi;
@@ -177,6 +178,7 @@ fn _openubem_rust(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extrude_ffi::extrude_and_match, m)?)?;
     m.add_function(wrap_pyfunction!(extrude_ffi::extrude_snap_rings, m)?)?;
     m.add_function(wrap_pyfunction!(extrude_ffi::extrude_newell_normal_and_area, m)?)?;
+    m.add_function(wrap_pyfunction!(mesh_ffi::mesh_build_buildings, m)?)?;
     Ok(())
 }
 

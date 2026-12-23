@@ -160,6 +160,33 @@ def _pair_interfloor_surfaces(idf: GeomIDF) -> None:
         partner.Sun_Exposure = "NoSun"
         partner.Wind_Exposure = "NoWind"
 
+    if _roof_sun_fix_enabled():
+        _expose_outdoor_roofs(idf)
+
+
+def _roof_sun_fix_enabled() -> bool:
+    """``OPENUBEM_ROOF_SUN_FIX`` switch (default ``"0"`` until the parity check, FINDING 302)."""
+    return os.environ.get("OPENUBEM_ROOF_SUN_FIX", "0").strip().lower() in {"1", "true", "on"}
+
+
+def _expose_outdoor_roofs(idf: GeomIDF) -> int:
+    """Give every outdoor roof/ceiling its sun and wind (FINDING 302).
+
+    geomeppy's ``set_unmatched_surface`` writes ``NoSun`` on an outdoor face whose
+    normal points down; footprints with clockwise corners do that to the roof.
+    """
+    changed = 0
+    for s in idf.idfobjects["BUILDINGSURFACE:DETAILED"]:
+        if s.Surface_Type.lower() not in ("roof", "ceiling", "roofceiling"):
+            continue
+        if s.Outside_Boundary_Condition.lower() != "outdoors":
+            continue
+        if s.Sun_Exposure.lower() != "sunexposed" or s.Wind_Exposure.lower() != "windexposed":
+            s.Sun_Exposure = "SunExposed"
+            s.Wind_Exposure = "WindExposed"
+            changed += 1
+    return changed
+
 
 _COREPERIM_ZONE_PREFIXES = ("Block Core_Zone Storey", "Block Perimeter_Zone_")
 _COINCIDENT_VERTEX_TOL = 0.01  # m — match EnergyPlus 1 cm coincident-vertex tolerance
@@ -873,11 +900,11 @@ def _extrude_zone_groups(idf: GeomIDF, valid_zones: list[dict], _exc: tuple) -> 
 def _rust_extruder_enabled() -> bool:
     """Return True when the Rust 3D shell extruder should run for this call.
 
-    Respects ``OPENUBEM_RUST_EXTRUDER`` (``"auto"`` default -> enabled whenever
-    the Rust backend is active and compiled; ``"1"``/``"on"``/``"true"`` forces
-    on; ``"0"``/``"off"``/``"false"`` forces pure-Python ``geomeppy``).
+    Respects ``OPENUBEM_RUST_EXTRUDER`` (``"0"`` default, FINDING 300 -> pure-Python
+    ``geomeppy``; ``"auto"`` -> enabled whenever the Rust backend is active and
+    compiled; ``"1"``/``"on"``/``"true"`` forces on).
     """
-    raw = os.environ.get("OPENUBEM_RUST_EXTRUDER", "auto").strip().lower()
+    raw = os.environ.get("OPENUBEM_RUST_EXTRUDER", "0").strip().lower()
     if raw in {"0", "false", "off"}:
         return False
     if raw in {"1", "true", "on"}:

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+import csv
 from dataclasses import dataclass
+import hashlib
 import json
 import multiprocessing
 import os
@@ -34,6 +36,7 @@ from openubem.gpusim.retrofit_patch import (
     apply_scenario_patch_to_batch,
     compute_building_retrofit_deltas,
 )
+from openubem.gpusim.subset import parse_expidf
 from openubem.gpusim.us_adapter import adapt_us_idf_for_gpusim
 from openubem.gpusim.weather import WeatherSeries, load_epw_weather
 from openubem.results.carbon import compute_gwp
@@ -55,6 +58,27 @@ SCENARIO_CASES_CSV: Path = (
     REPO_ROOT
     / "openubem/outputs/comparisons/paper_scenario_case_list_2026-10-21.csv"
 )
+GATE_REFERENCE_CSV: Path = (
+    REPO_ROOT
+    / "openubem/outputs/comparisons/paper_adopted_fleet_dhw-fix_per_building_2026-10-21.csv"
+)
+SPEED_FLEETS_PREFIX: str = "/speed-scratch/o_iseri/openubem/fleets/"
+CASE_LIST_SOURCE: str = "case-list"
+LEGACY_SOURCE: str = "legacy-archive"
+GATE_TOLERANCE: float = 0.01
+GATE_MIN_PASS_FRACTION: float = 0.99
+GATE_CSV_NAME: str = "us_gpusim_input_gate_buildings.csv"
+GATE_EXCEPTIONS_CSV_NAME: str = "us_gpusim_input_gate_exceptions.csv"
+SEPARATE_END_USES: dict[str, str] = {
+    "elevators": "lift",
+    "cooking": "electric_cooking",
+}
+SEPARATE_EQUIPMENT_GROUPS: tuple[str, ...] = (
+    "lift",
+    "electric_cooking",
+    "other_electric",
+)
+RETROFIT_BUILDINGS_CSV_NAME: str = "us_gpusim_retrofit_buildings.csv"
 COP_JSON: Path = REPO_ROOT / "openubem/data/loads/hvac_cop_by_archetype.json"
 DEFAULT_WEATHER_DIRS: tuple[Path, ...] = (
     REPO_ROOT / "scratchpad/t11cc_work/phaseC/fleet_pkg/weather",
@@ -86,6 +110,13 @@ class BuildingRecord:
     floor_area_m2: float
     epw_name: str
     idf_text: str
+    idf_source: str
+    idf_sha256: str
+    idf_file: str
+
+
+class InputError(RuntimeError):
+    """Building input files are unusable; no simulation may start."""
 
 
 def _hour_season_masks() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -148,15 +179,111 @@ def _adapt_raw_idf(raw_idf: str) -> str:
     return adapted_idf
 
 
+def _source_label(sources: Any) -> str:
+    """Join the distinct input sources of a population into one label."""
+    return "|".join(sorted({str(v) for v in sources}))
+
+
+def _resolve_idf_files(df: pd.DataFrame, idf_root: Path) -> list[tuple[str, Path, str]]:
+    """Find the case-list IDF file of every selected building, failing closed.
+
+    Args:
+        df: Selected buildings with ``cell`` and ``osm_id`` columns.
+        idf_root: Folder holding the three Speed IDF folders.
+
+    Returns:
+        One ``(source, file_path, path_relative_to_idf_root)`` tuple per row.
+
+    Raises:
+        InputError: A building is duplicated, absent from the case list, or its
+            file is missing; every affected id is listed.
+    """
+    cases = pd.read_csv(
+        SCENARIO_CASES_CSV,
+        usecols=["geo_cell", "osm_id", "source", "idf_path"],
+        dtype=str,
+    ).drop_duplicates()
+    lookup: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for case in cases.itertuples(index=False):
+        lookup.setdefault((case.geo_cell, case.osm_id), []).append(
+            (case.source, case.idf_path)
+        )
+
+    problems: dict[str, list[str]] = {}
+    resolved: list[tuple[str, Path, str]] = []
+    seen_ids: set[tuple[str, str]] = set()
+    file_owner: dict[str, str] = {}
+    for row in df.itertuples(index=False):
+        key = (str(row.cell), str(row.osm_id))
+        label = f"{key[0]}:{key[1]}"
+        if key in seen_ids:
+            problems.setdefault("duplicate building in selection", []).append(label)
+            continue
+        seen_ids.add(key)
+        entries = lookup.get(key)
+        if not entries:
+            problems.setdefault("absent from case list", []).append(label)
+            continue
+        if len(entries) > 1:
+            problems.setdefault("duplicate case-list file entries", []).append(label)
+            continue
+        source, idf_path = entries[0]
+        if not str(idf_path).startswith(SPEED_FLEETS_PREFIX):
+            problems.setdefault("unexpected idf_path prefix", []).append(label)
+            continue
+        relative = str(idf_path)[len(SPEED_FLEETS_PREFIX) :]
+        if relative in file_owner:
+            problems.setdefault("duplicate file shared by buildings", []).extend(
+                [file_owner[relative], label]
+            )
+            continue
+        file_owner[relative] = label
+        path = idf_root / relative
+        if not path.is_file():
+            problems.setdefault("missing file", []).append(label)
+            continue
+        resolved.append((source, path, relative))
+
+    if problems:
+        lines = [
+            f"{reason} ({len(ids)}): {', '.join(ids)}"
+            for reason, ids in problems.items()
+        ]
+        raise InputError(
+            f"Input files rejected under {idf_root}; no simulation started.\n"
+            + "\n".join(lines)
+        )
+    return resolved
+
+
 def _load_adopted_buildings(
     cells: list[str] | None,
     max_buildings: int | None,
     *,
+    idf_root: Path | None = None,
+    idf_source: str = CASE_LIST_SOURCE,
     max_workers: int = 1,
     progress_path: Path | None = None,
     progress_mirror: Path | None = None,
 ) -> list[BuildingRecord]:
-    """Load and adapt U.S. Step-3 IDF archives with percentage progress logging."""
+    """Load and adapt each building's U.S. IDF with percentage progress logging.
+
+    Args:
+        cells: Geographic cells to keep, or ``None`` for all.
+        max_buildings: Keep only the first rows of the selection.
+        idf_root: Folder holding the three Speed IDF folders.
+        idf_source: ``"case-list"`` reads the file named by the case list;
+            ``"legacy-archive"`` reads the old Step-3 archive (tests only).
+        max_workers: Process count used to adapt IDFs.
+        progress_path: Progress heartbeat JSON path.
+        progress_mirror: Optional mirror of the heartbeat.
+
+    Returns:
+        One record per selected building.
+
+    Raises:
+        InputError: The building files are unusable.
+    """
     df = pd.read_csv(
         ADOPTED_CSV,
         usecols=["cell", "city", "osm_id", "archetype_id", "floor_area_m2"],
@@ -171,6 +298,14 @@ def _load_adopted_buildings(
     if total_rows == 0:
         return []
 
+    if idf_source not in (CASE_LIST_SOURCE, LEGACY_SOURCE):
+        raise InputError(f"Unsupported idf source: {idf_source!r}")
+    resolved: list[tuple[str, Path, str]] = []
+    if idf_source == CASE_LIST_SOURCE:
+        if idf_root is None:
+            raise InputError("--idf-root is required to read the case-list files")
+        resolved = _resolve_idf_files(df, Path(idf_root))
+
     tracker = ProgressTracker(
         "load",
         total_rows,
@@ -178,23 +313,29 @@ def _load_adopted_buildings(
         status_path=progress_path,
         mirror_path=progress_mirror,
     )
-    meta_rows: list[tuple[str, str, str, str, str, float, str]] = []
+    meta_rows: list[tuple[str, str, str, str, str, float, str, str, str, str]] = []
     raw_idfs: list[str] = []
     zips: dict[str, zipfile.ZipFile] = {}
     try:
-        for row in df.itertuples(index=False):
+        for r_idx, row in enumerate(df.itertuples(index=False)):
             cell = str(row.cell)
-            if cell not in zips:
-                zpath = PHASEE_DIR / cell / f"{cell}_step3_idfs_archive.zip"
-                if not zpath.is_file():
-                    raise FileNotFoundError(f"Missing Step-3 IDF archive: {zpath}")
-                zips[cell] = zipfile.ZipFile(zpath, "r")
-            zf = zips[cell]
             stem = (
                 str(row.osm_id).replace("/", "_").replace(":", "_").replace(" ", "_")
             )
-            entry = f"step3/idfs/{stem}.idf"
-            raw_idfs.append(zf.read(entry).decode("utf-8", errors="replace"))
+            if idf_source == LEGACY_SOURCE:
+                if cell not in zips:
+                    zpath = PHASEE_DIR / cell / f"{cell}_step3_idfs_archive.zip"
+                    if not zpath.is_file():
+                        raise FileNotFoundError(f"Missing Step-3 IDF archive: {zpath}")
+                    zips[cell] = zipfile.ZipFile(zpath, "r")
+                entry = f"step3/idfs/{stem}.idf"
+                payload = zips[cell].read(entry)
+                source = LEGACY_SOURCE
+                idf_file = f"{cell}/{cell}_step3_idfs_archive.zip!{entry}"
+            else:
+                source, path, idf_file = resolved[r_idx]
+                payload = path.read_bytes()
+            raw_idfs.append(payload.decode("utf-8", errors="replace"))
             meta_rows.append(
                 (
                     cell,
@@ -204,6 +345,9 @@ def _load_adopted_buildings(
                     str(row.archetype_id),
                     float(row.floor_area_m2),
                     epw_map[cell],
+                    source,
+                    hashlib.sha256(payload).hexdigest(),
+                    idf_file,
                 )
             )
     finally:
@@ -239,6 +383,9 @@ def _load_adopted_buildings(
             floor_area_m2=meta[5],
             epw_name=meta[6],
             idf_text=adapted,
+            idf_source=meta[7],
+            idf_sha256=meta[8],
+            idf_file=meta[9],
         )
         for meta, adapted in zip(meta_rows, adapted_texts)
     ]
@@ -366,6 +513,283 @@ def _compile_chunk(
     return compiled_list, deltas_list
 
 
+def _compiled_gain_totals(
+    idf_text: str,
+    stem: str,
+    weather: WeatherSeries,
+) -> tuple[float, float, str]:
+    """Return yearly lighting kWh, equipment kWh, and any compile error."""
+    try:
+        item = _compile_one_general_building(
+            idf_text,
+            stem,
+            [REPO_ROOT],
+            weather,
+            compute_shading=False,
+            shading_device="cpu",
+        )
+    except Exception as exc:
+        return float("nan"), float("nan"), f"{type(exc).__name__}: {exc}"
+    lights = sum(float(np.sum(zd["lights_w_hr"])) for zd in item["zones"]) / 1000.0
+    equip = sum(float(np.sum(zd["equip_w_hr"])) for zd in item["zones"]) / 1000.0
+    return lights, equip, ""
+
+
+def _split_electric_equipment(idf_text: str) -> dict[str, str]:
+    """Split an IDF by electric-equipment end use.
+
+    Args:
+        idf_text: Adapted IDF text.
+
+    Returns:
+        IDF text per group. ``general`` holds end use ``General`` only; every
+        other group present holds that group's electric equipment only.
+    """
+    objects = parse_expidf(idf_text)
+    groups: list[str | None] = []
+    for obj in objects:
+        if obj.obj_type != "ELECTRICEQUIPMENT":
+            groups.append(None)
+            continue
+        use = obj.fields[10].strip().casefold() if len(obj.fields) > 10 else ""
+        if use in ("", "general"):
+            groups.append("general")
+        else:
+            groups.append(SEPARATE_END_USES.get(use, "other_electric"))
+    present = {g for g in groups if g is not None} - {"general"}
+    if not present:
+        return {"general": idf_text}
+    return {
+        name: "\n".join(
+            ",".join([obj.raw_type, *obj.fields]) + ";"
+            for obj, group in zip(objects, groups)
+            if group is None or group == name
+        )
+        for name in ("general", *sorted(present))
+    }
+
+
+def _gate_gain_totals(
+    idf_text: str,
+    stem: str,
+    weather: WeatherSeries,
+) -> tuple[float, float, str, dict[str, float]]:
+    """Return lighting, electric equipment without lifts, error and end uses."""
+    variants = _split_electric_equipment(idf_text)
+    lights, general, error = _compiled_gain_totals(variants["general"], stem, weather)
+    separate = dict.fromkeys(SEPARATE_EQUIPMENT_GROUPS, 0.0)
+    for name, text in variants.items():
+        if name == "general" or error:
+            continue
+        _, separate[name], error = _compiled_gain_totals(text, stem, weather)
+    compared = general + separate["electric_cooking"] + separate["other_electric"]
+    return lights, compared, error, separate
+
+
+def _gate_worker_task(
+    task: tuple[str, str, str],
+) -> tuple[float, float, str, dict[str, float]]:
+    """Spawn-safe wrapper of ``_gate_gain_totals`` for one building."""
+    idf_text, stem, epw_name = task
+    return _gate_gain_totals(idf_text, stem, _WORKER_WEATHERS[epw_name])
+
+
+def _run_input_gate(
+    records: list[BuildingRecord],
+    epw_paths: dict[str, Path],
+    weather_cache: dict[str, WeatherSeries],
+    out_dir: Path,
+    *,
+    max_workers: int,
+    progress_path: Path | None = None,
+    progress_mirror: Path | None = None,
+) -> pd.DataFrame:
+    """Compare compiled lighting and equipment with the adopted table.
+
+    Equipment is all electric equipment except lifts; gas is not compared.
+    Lifts, electric cooking and other electric end uses also get their own
+    columns.
+
+    A building passes when both yearly values are within ``GATE_TOLERANCE`` of
+    the adopted ones. The gate passes when at least ``GATE_MIN_PASS_FRACTION``
+    of the selection passes. Every building and every exception is written to
+    ``out_dir``.
+
+    Args:
+        records: Selected buildings.
+        epw_paths: Weather file path per EPW name.
+        weather_cache: Loaded weather per EPW name.
+        out_dir: Folder receiving the two gate CSV files.
+        max_workers: Process count used to compile.
+        progress_path: Progress heartbeat JSON path.
+        progress_mirror: Optional mirror of the heartbeat.
+
+    Returns:
+        One row per building with compiled values, adopted values and reason.
+
+    Raises:
+        InputError: Fewer than the required share of buildings pass.
+    """
+    ref = pd.read_csv(
+        GATE_REFERENCE_CSV,
+        usecols=["cell", "osm_id", "lighting_eui_kwh_m2", "equipment_eui_kwh_m2"],
+        dtype={"cell": str, "osm_id": str},
+    ).set_index(["cell", "osm_id"])
+    if not ref.index.is_unique:
+        raise InputError(f"Duplicate buildings in {GATE_REFERENCE_CSV.name}")
+    adopted = ref.to_dict("index")
+
+    total = len(records)
+    tracker = ProgressTracker(
+        "input-gate",
+        total,
+        unit="buildings",
+        status_path=progress_path,
+        mirror_path=progress_mirror,
+    )
+    step_report = max(1, min(256, total // 4 if total >= 4 else 1))
+    totals: list[tuple[float, float, str, dict[str, float]]] = []
+
+    def _collect(results: Any) -> None:
+        for idx, result in enumerate(results, start=1):
+            totals.append(result)
+            if idx % step_report == 0 and idx < total:
+                tracker.update(idx, detail="compiling gains")
+
+    if max_workers > 1 and total >= 8:
+        with ProcessPoolExecutor(
+            max_workers=min(max_workers, total),
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=_init_compile_worker,
+            initargs=({k: str(v) for k, v in epw_paths.items()}, {}, False, False),
+        ) as pool:
+            tasks = [(r.idf_text, r.stem, r.epw_name) for r in records]
+            _collect(pool.map(_gate_worker_task, tasks, chunksize=4))
+    else:
+        _collect(
+            _gate_gain_totals(r.idf_text, r.stem, weather_cache[r.epw_name])
+            for r in records
+        )
+
+    rows: list[dict[str, object]] = []
+    for rec, (lights_kwh, equip_kwh, error, separate) in zip(records, totals):
+        area = max(rec.floor_area_m2, 1.0e-6)
+        row: dict[str, object] = {
+            "cell": rec.cell,
+            "city": rec.city,
+            "osm_id": rec.osm_id,
+            "stem": rec.stem,
+            "archetype_id": rec.archetype_id,
+            "floor_area_m2": rec.floor_area_m2,
+            "idf_source": rec.idf_source,
+            "idf_sha256": rec.idf_sha256,
+            "idf_file": rec.idf_file,
+        }
+        reasons: list[str] = [f"compile failed: {error}"] if error else []
+        target = adopted.get((rec.cell, rec.osm_id))
+        if target is None:
+            reasons.append("absent from adopted table")
+        for name, kwh in (("lighting", lights_kwh), ("equipment", equip_kwh)):
+            compiled = kwh / area
+            expected = (
+                float(target[f"{name}_eui_kwh_m2"]) if target else float("nan")
+            )
+            row[f"compiled_{name}_eui_kwh_m2"] = compiled
+            row[f"adopted_{name}_eui_kwh_m2"] = expected
+            if error or target is None:
+                continue
+            if not abs(compiled - expected) <= GATE_TOLERANCE * abs(expected):
+                change = (
+                    f"{100.0 * (compiled / expected - 1.0):+.1f}%"
+                    if expected
+                    else "adopted is zero"
+                )
+                reasons.append(
+                    f"{name} {change} (compiled {compiled:.2f}, "
+                    f"adopted {expected:.2f} kWh/m2)"
+                )
+        for group in SEPARATE_EQUIPMENT_GROUPS:
+            row[f"compiled_{group}_eui_kwh_m2"] = separate[group] / area
+        row["passed"] = not reasons
+        row["reason"] = "; ".join(reasons)
+        row["population"] = total
+        row["adopted_table"] = GATE_REFERENCE_CSV.name
+        row["engine"] = ENGINE_STAMP
+        row["vintage"] = VINTAGE_STAMP
+        rows.append(row)
+
+    gate_df = pd.DataFrame(rows)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    gate_csv = out_dir / GATE_CSV_NAME
+    gate_df.to_csv(gate_csv, index=False)
+    exceptions = gate_df[~gate_df["passed"]]
+    exceptions_csv = out_dir / GATE_EXCEPTIONS_CSV_NAME
+    exceptions.to_csv(exceptions_csv, index=False)
+
+    n_pass = total - len(exceptions)
+    share = n_pass / total
+    verdict = "PASS" if share >= GATE_MIN_PASS_FRACTION else "FAIL"
+    tracker.finish(detail=f"gate {verdict} | {n_pass}/{total}")
+    for source, group in gate_df.groupby("idf_source"):
+        print(
+            f"input gate [{source}]: {int(group['passed'].sum())} pass, "
+            f"{int((~group['passed']).sum())} fail of {len(group)}",
+            flush=True,
+        )
+    for exc_row in exceptions.itertuples(index=False):
+        print(
+            f"  exception {exc_row.cell}:{exc_row.osm_id} [{exc_row.idf_source}] "
+            f"{exc_row.reason}",
+            flush=True,
+        )
+    summary = (
+        f"input gate {verdict}: {n_pass} of {total} buildings ({100.0 * share:.1f}%) "
+        f"within {100.0 * GATE_TOLERANCE:.0f}% on lighting and equipment, "
+        f"required {100.0 * GATE_MIN_PASS_FRACTION:.0f}% -> {gate_csv}, "
+        f"{exceptions_csv}"
+    )
+    if verdict == "FAIL":
+        raise InputError(summary)
+    print(summary, flush=True)
+    return gate_df
+
+
+def run_check_inputs(args: argparse.Namespace) -> None:
+    """Run only the input gate on the selected buildings; no simulation."""
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    status_path, mirror_path = _resolve_progress_paths(args, out_dir)
+    eff_workers = max(1, int(args.workers))
+    records = _load_adopted_buildings(
+        args.cells if args.cells else None,
+        args.max_buildings,
+        idf_root=Path(args.idf_root) if args.idf_root else None,
+        idf_source=args.idf_source,
+        max_workers=eff_workers,
+        progress_path=status_path,
+        progress_mirror=mirror_path,
+    )
+    if not records:
+        raise ValueError("No buildings matched the requested cells/filter")
+    epw_paths = _resolve_epw_paths(
+        [r.epw_name for r in records],
+        [Path(d) for d in (args.weather_dir or [])],
+    )
+    weather_cache = {
+        name: load_epw_weather(path, steps_per_hour=6)
+        for name, path in epw_paths.items()
+    }
+    _run_input_gate(
+        records,
+        epw_paths,
+        weather_cache,
+        out_dir,
+        max_workers=eff_workers,
+        progress_path=status_path,
+        progress_mirror=mirror_path,
+    )
+
+
 def _run_batch_sim(
     batch: GeneralBatch,
     site_weathers: list[WeatherSeries],
@@ -466,6 +890,9 @@ def _convert_building_hourly_and_annual(
         "stem": rec.stem,
         "archetype_id": rec.archetype_id,
         "floor_area_m2": rec.floor_area_m2,
+        "idf_source": rec.idf_source,
+        "idf_sha256": rec.idf_sha256,
+        "idf_file": rec.idf_file,
         "heating_thermal_kwh": float(np.sum(heat_th_hr)),
         "cooling_thermal_kwh": float(np.sum(cool_th_hr)),
         "heating_metered_kwh": heat_gas_kwh + heat_elec_kwh,
@@ -513,6 +940,8 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
     records = _load_adopted_buildings(
         cells,
         args.max_buildings,
+        idf_root=Path(args.idf_root) if args.idf_root else None,
+        idf_source=args.idf_source,
         max_workers=eff_workers,
         progress_path=status_path,
         progress_mirror=mirror_path,
@@ -528,12 +957,22 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
         name: load_epw_weather(path, steps_per_hour=6)
         for name, path in epw_paths.items()
     }
+    _run_input_gate(
+        records,
+        epw_paths,
+        weather_cache,
+        out_dir,
+        max_workers=eff_workers,
+        progress_path=status_path,
+        progress_mirror=mirror_path,
+    )
     backend = _select_backend(args.device)
     cop_table = _load_cop_table()
 
     bldg_rows: list[dict[str, object]] = []
     city_hourly: dict[str, dict[str, np.ndarray]] = {}
     city_counts: dict[str, int] = {}
+    city_sources: dict[str, set[str]] = {}
 
     batch_size = max(1, int(args.batch_size))
     n_batches = (len(records) + batch_size - 1) // batch_size
@@ -587,6 +1026,7 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
                 )
                 bldg_rows.append(srow)
                 city_counts[rec.city] = city_counts.get(rec.city, 0) + 1
+                city_sources.setdefault(rec.city, set()).add(rec.idf_source)
                 if rec.city not in city_hourly:
                     city_hourly[rec.city] = {
                         k: np.zeros(8760, dtype=np.float64) for k in hdict
@@ -629,6 +1069,7 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
                         "annual_peak_hour": peak_hr,
                         "annual_peak_total_kwh": peak_val,
                         "population": pop,
+                        "idf_source": _source_label(city_sources[city]),
                         "backend": backend,
                         "engine": ENGINE_STAMP,
                         "vintage": VINTAGE_STAMP,
@@ -646,6 +1087,81 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
     )
 
 
+def _run_signature(
+    records: list[BuildingRecord],
+    campaign_cells: list[Any],
+    measure_specs: dict[str, object],
+    epw_paths: dict[str, Path],
+    *,
+    backend: str,
+    shading: bool,
+) -> dict[str, object]:
+    """Describe what a partial per-building file was computed from."""
+    measures = json.dumps(measure_specs, sort_keys=True, default=str)
+    return {
+        "building list": [f"{r.cell}:{r.osm_id}" for r in records],
+        "file hashes": [r.idf_sha256 for r in records],
+        "weather file hashes": {
+            name: hashlib.sha256(path.read_bytes()).hexdigest()
+            for name, path in sorted(epw_paths.items())
+        },
+        "scenarios": [[c.name, list(c.measure_ids)] for c in campaign_cells],
+        "measure settings": hashlib.sha256(measures.encode("utf-8")).hexdigest(),
+        "engine": ENGINE_STAMP,
+        "vintage": VINTAGE_STAMP,
+        "backend": backend,
+        "shading": shading,
+    }
+
+
+def _completed_rows(
+    partial: Path,
+    batches: list[list[BuildingRecord]],
+    scenario_names: list[str],
+) -> tuple[str, list[str], int]:
+    """Read the leading complete batches of a partial per-building file.
+
+    Args:
+        partial: Partial per-building file of an interrupted run.
+        batches: Building batches of the current run.
+        scenario_names: Scenario names in run order.
+
+    Returns:
+        ``(header_line, kept_row_lines, number_of_complete_batches)``. A batch
+        counts only when every building has a whole row for every scenario.
+    """
+    text = partial.read_text(encoding="utf-8")
+    lines = text[: text.rfind("\n") + 1].split("\n")[:-1]
+    if not lines:
+        return "", [], 0
+    columns = next(csv.reader(lines[:1]))
+    rows: dict[tuple[str, str, str], str] = {}
+    for line in lines[1:]:
+        values = next(csv.reader([line]))
+        if len(values) != len(columns):
+            continue
+        row = dict(zip(columns, values))
+        rows[(row["cell"], row["osm_id"], row["scenario_cell"])] = line
+
+    kept: list[str] = []
+    n_done = 0
+    for chunk in batches:
+        keys = [(r.cell, r.osm_id, name) for name in scenario_names for r in chunk]
+        if not all(key in rows for key in keys):
+            break
+        kept.extend(rows[key] for key in keys)
+        n_done += 1
+    return lines[0], kept, n_done
+
+
+def _write_durably(path: Path, text: str, mode: str) -> None:
+    """Write or append text and force it to disk."""
+    with path.open(mode, encoding="utf-8", newline="") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
 def run_retrofit_scenarios(args: argparse.Namespace) -> None:
     """Execute full-factorial retrofit scenarios via compile-once batch patching."""
     t0 = time.perf_counter()
@@ -658,6 +1174,8 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
     records = _load_adopted_buildings(
         cells,
         args.max_buildings,
+        idf_root=Path(args.idf_root) if args.idf_root else None,
+        idf_source=args.idf_source,
         max_workers=eff_workers,
         progress_path=status_path,
         progress_mirror=mirror_path,
@@ -673,6 +1191,15 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
         name: load_epw_weather(path, steps_per_hour=6)
         for name, path in epw_paths.items()
     }
+    _run_input_gate(
+        records,
+        epw_paths,
+        weather_cache,
+        out_dir,
+        max_workers=eff_workers,
+        progress_path=status_path,
+        progress_mirror=mirror_path,
+    )
     backend = _select_backend(args.device)
     cop_table = _load_cop_table()
     measure_specs = load_measures()
@@ -694,10 +1221,51 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
         mirror_path=mirror_path,
     )
 
-    all_cell_rows: dict[str, list[dict[str, object]]] = {
-        c.name: [] for c in campaign_cells
-    }
-    changed_counts: dict[str, int] = {c.name: 0 for c in campaign_cells}
+    scenario_names = [c.name for c in campaign_cells]
+    batches = [
+        records[start : start + batch_size]
+        for start in range(0, len(records), batch_size)
+    ]
+    final_csv = out_dir / RETROFIT_BUILDINGS_CSV_NAME
+    partial_csv = out_dir / f"{RETROFIT_BUILDINGS_CSV_NAME}.partial"
+    manifest_path = out_dir / f"{partial_csv.name}.json"
+    signature = _run_signature(
+        records,
+        campaign_cells,
+        measure_specs,
+        epw_paths,
+        backend=backend,
+        shading=not args.no_shading,
+    )
+    header = ""
+    kept_lines: list[str] = []
+    n_done = 0
+    if args.resume and partial_csv.is_file():
+        if not manifest_path.is_file():
+            raise InputError(f"--resume refused: {manifest_path} is missing")
+        previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        differing = [k for k, v in signature.items() if previous.get(k) != v]
+        if differing:
+            raise InputError(
+                f"--resume refused: {', '.join(differing)} differ from the run that "
+                f"wrote {partial_csv}"
+            )
+        header, kept_lines, n_done = _completed_rows(
+            partial_csv, batches, scenario_names
+        )
+        print(
+            f"resume: {n_done} of {n_batches} batches already complete in "
+            f"{partial_csv}",
+            flush=True,
+        )
+    if header:
+        tmp_path = out_dir / f"{partial_csv.name}.tmp"
+        _write_durably(tmp_path, "".join(f"{x}\n" for x in [header, *kept_lines]), "w")
+        os.replace(tmp_path, partial_csv)
+    else:
+        partial_csv.unlink(missing_ok=True)
+        _write_durably(manifest_path, json.dumps(signature), "w")
+
     non_baseline_cells = [c for c in campaign_cells if c.name != "baseline"]
 
     use_pool = eff_workers > 1 and len(records) >= 8
@@ -716,10 +1284,11 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
             ),
         )
 
-    runs_done = 0
+    runs_done = sum(len(c) for c in batches[:n_done]) * len(campaign_cells)
+    if runs_done:
+        tracker.update(runs_done, detail=f"resumed after batch {n_done}/{n_batches}")
     try:
-        for b_num, start in enumerate(range(0, len(records), batch_size), start=1):
-            chunk = records[start : start + batch_size]
+        for b_num, chunk in enumerate(batches[n_done:], start=n_done + 1):
             compiled, deltas_list = _compile_chunk(
                 chunk,
                 weather_cache,
@@ -745,7 +1314,15 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                 )[0]
                 for idx, rec in enumerate(chunk)
             ]
-            all_cell_rows["baseline"].extend(chunk_baseline_rows)
+            batch_rows: list[dict[str, object]] = [
+                {
+                    "scenario_cell": "baseline",
+                    "changed": "false",
+                    "population": len(records),
+                    **row,
+                }
+                for row in chunk_baseline_rows
+            ]
             runs_done += len(chunk)
             tracker.update(
                 runs_done,
@@ -757,7 +1334,6 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                 patched_batch, changed_idx = apply_scenario_patch_to_batch(
                     base_batch, deltas_list, scell.measure_ids
                 )
-                changed_counts[scell.name] += len(changed_idx)
                 cell_chunk_rows: list[dict[str, object]] = [
                     dict(row) for row in chunk_baseline_rows
                 ]
@@ -813,7 +1389,16 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                                 )[0]
                             )
 
-                all_cell_rows[scell.name].extend(cell_chunk_rows)
+                changed_set = set(changed_idx)
+                batch_rows.extend(
+                    {
+                        "scenario_cell": scell.name,
+                        "changed": "true" if idx in changed_set else "false",
+                        "population": len(records),
+                        **row,
+                    }
+                    for idx, row in enumerate(cell_chunk_rows)
+                )
                 runs_done += len(chunk)
                 tracker.update(
                     runs_done,
@@ -822,15 +1407,29 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                         f"(changed={len(changed_idx)}/{len(chunk)})"
                     ),
                 )
+
+            _write_durably(
+                partial_csv,
+                pd.DataFrame(batch_rows).to_csv(
+                    index=False,
+                    header=not partial_csv.is_file(),
+                    lineterminator="\n",
+                ),
+                "a",
+            )
     finally:
         if pool is not None:
             pool.shutdown(wait=True)
 
     summary_rows: list[dict[str, object]] = []
-    base_df = pd.DataFrame(all_cell_rows["baseline"])
+    table = pd.read_csv(
+        partial_csv,
+        dtype={"cell": str, "osm_id": str, "stem": str},
+    )
+    base_df = table[table["scenario_cell"] == "baseline"]
 
     def _agg_scope(
-        df: pd.DataFrame, base_sub: pd.DataFrame, scope: str, cell_name: str, n_chg: int
+        df: pd.DataFrame, base_sub: pd.DataFrame, scope: str, cell_name: str
     ) -> dict[str, object]:
         area = float(df["floor_area_m2"].sum())
         kwh = float(df["total_kwh"].sum())
@@ -845,28 +1444,30 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
             "scope": scope,
             "scenario_cell": cell_name,
             "population": len(df),
-            "buildings_changed": n_chg,
+            "buildings_changed": int(df["changed"].sum()),
             "pooled_eui_kwh_m2": eui,
             "carbon_t": carb_t,
             "saving_kwh_m2": sav_eui,
             "saving_pct": sav_pct,
             "carbon_saved_t": b_carb_t - carb_t,
+            "idf_source": _source_label(df["idf_source"]),
             "backend": backend,
             "engine": ENGINE_STAMP,
             "vintage": VINTAGE_STAMP,
         }
 
     for scell in campaign_cells:
-        cdf = pd.DataFrame(all_cell_rows[scell.name])
-        n_chg = changed_counts[scell.name]
+        cdf = table[table["scenario_cell"] == scell.name]
         for city in sorted(cdf["city"].unique()):
             c_sub = cdf[cdf["city"] == city]
             b_sub = base_df[base_df["city"] == city]
-            summary_rows.append(_agg_scope(c_sub, b_sub, city, scell.name, n_chg))
-        summary_rows.append(_agg_scope(cdf, base_df, "fleet", scell.name, n_chg))
+            summary_rows.append(_agg_scope(c_sub, b_sub, city, scell.name))
+        summary_rows.append(_agg_scope(cdf, base_df, "fleet", scell.name))
 
     out_csv = out_dir / "us_gpusim_retrofit_carbon.csv"
     pd.DataFrame(summary_rows).to_csv(out_csv, index=False)
+    os.replace(partial_csv, final_csv)
+    manifest_path.unlink(missing_ok=True)
     elapsed = time.perf_counter() - t0
     tracker.finish(detail=f"backend={backend} | elapsed={elapsed:.1f}s")
     print(
@@ -887,34 +1488,51 @@ def build_parser() -> argparse.ArgumentParser:
             "retrofit-scenarios",
             REPO_ROOT / "openubem/outputs/comparisons/gpusim_us_scenarios",
         ),
+        (
+            "check-inputs",
+            REPO_ROOT / "openubem/outputs/comparisons/gpusim_us_input_check",
+        ),
     ):
         sp = sub.add_parser(cmd_name)
         sp.add_argument("--cells", nargs="*", default=None)
         sp.add_argument("--max-buildings", type=int, default=None)
+        sp.add_argument("--idf-root", type=str, default=None)
+        sp.add_argument(
+            "--idf-source",
+            choices=(CASE_LIST_SOURCE, LEGACY_SOURCE),
+            default=CASE_LIST_SOURCE,
+        )
         sp.add_argument("--weather-dir", nargs="*", default=None)
         sp.add_argument("--out-dir", type=str, default=str(default_out))
-        sp.add_argument("--device", type=str, default="auto")
-        sp.add_argument("--batch-size", type=int, default=256)
         sp.add_argument("--workers", type=int, default=max(1, os.cpu_count() or 1))
-        sp.add_argument("--no-shading", action="store_true")
         sp.add_argument("--progress-file", type=str, default=None)
         sp.add_argument("--progress-mirror", type=str, default=None)
+        if cmd_name != "check-inputs":
+            sp.add_argument("--device", type=str, default="auto")
+            sp.add_argument("--batch-size", type=int, default=256)
+            sp.add_argument("--no-shading", action="store_true")
         if cmd_name == "retrofit-scenarios":
             sp.add_argument("--scenario-cells", nargs="*", default=None)
+            sp.add_argument("--resume", action="store_true")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.idf_source == CASE_LIST_SOURCE and not args.idf_root:
+        parser.error("--idf-root is required (except with --idf-source legacy-archive)")
     try:
         if args.command == "hourly-pilot":
             run_hourly_pilot(args)
         elif args.command == "retrofit-scenarios":
             run_retrofit_scenarios(args)
+        elif args.command == "check-inputs":
+            run_check_inputs(args)
         else:
             return 2
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, InputError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
     return 0

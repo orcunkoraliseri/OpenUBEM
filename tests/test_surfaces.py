@@ -298,6 +298,33 @@ class TestCorePerimNative:
         assert all("_whole" in z["name"] for z in zones)
 
 
+class TestRoofSun:
+    """FINDING 302: a clockwise footprint must not leave the roof without sun."""
+
+    @pytest.mark.parametrize("clockwise", [False, True])
+    @pytest.mark.parametrize("num_floors", [1, 3])
+    def test_exposed_roof_gets_sun(self, monkeypatch, clockwise, num_floors):
+        from shapely.geometry.polygon import orient
+
+        from openubem.geometry.zoning import build_zones
+
+        monkeypatch.setenv("OPENUBEM_ROOF_SUN_FIX", "1")
+        monkeypatch.setenv("OPENUBEM_RUST_EXTRUDER", "0")
+        poly = orient(box(0, 0, 12, 9), sign=-1.0 if clockwise else 1.0)
+        zones = build_zones("t", poly, "MidriseApartment", num_floors, "one_zone_per_floor",
+                            floor_to_floor_m=3.0)
+        idf = _fresh_idf()
+        extrude_geometry(idf, zones, [])
+        surfs = idf.idfobjects["BUILDINGSURFACE:DETAILED"]
+        roofs = [s for s in surfs if s.Surface_Type.lower() == "roof"]
+        assert len(roofs) == 1
+        assert roofs[0].Sun_Exposure.lower() == "sunexposed"
+        assert roofs[0].Wind_Exposure.lower() == "windexposed"
+        for s in surfs:
+            if s.Outside_Boundary_Condition.lower() in ("surface", "ground"):
+                assert s.Sun_Exposure.lower() == "nosun"
+
+
 class TestMultiStoreyStacking:
     """C1 (R2): one add_block with num_stories=N stacks storeys at true z heights."""
 

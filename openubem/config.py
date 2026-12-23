@@ -275,7 +275,7 @@ RUST_SHADOW_LOG_PATH: "Path | None" = (
     if os.environ.get("OPENUBEM_RUST_SHADOW_LOG")
     else None
 )
-RUST_EXTRUDER_MODE: str = os.environ.get("OPENUBEM_RUST_EXTRUDER", "auto").strip().lower()
+RUST_EXTRUDER_MODE: str = os.environ.get("OPENUBEM_RUST_EXTRUDER", "0").strip().lower()
 RUST_EXTRUDER_ENABLED: bool = RUST_EXTRUDER_MODE in {"1", "true", "on", "auto"}
 
 FUSION_GMAPS_SVI_FIELDS: dict = {}
