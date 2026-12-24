@@ -9,11 +9,14 @@ from shapely.geometry import box
 
 from openubem.config import ENERGYPLUS_IDD_PATH
 from openubem.idf.surfaces import (
+    _expose_outdoor_roofs,
+    _pair_interfloor_surfaces,
+    _repair_mismatched_horizontal_pairs,
+    _repair_roof_roof_pairs,
+    _roof_sun_fix_enabled,
     extrude_geometry,
     find_mismatched_interzone_pairs,
     set_adiabatic_surfaces,
-    _repair_mismatched_horizontal_pairs,
-    _repair_roof_roof_pairs,
 )
 
 TEMPLATES_DIR = Path(__file__).parent.parent / "openubem" / "idf" / "templates"
@@ -323,6 +326,137 @@ class TestRoofSun:
         for s in surfs:
             if s.Outside_Boundary_Condition.lower() in ("surface", "ground"):
                 assert s.Sun_Exposure.lower() == "nosun"
+
+    def test_roof_sun_fix_default_enabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Unset ``OPENUBEM_ROOF_SUN_FIX`` defaults to enabled (FINDING 302)."""
+        monkeypatch.delenv("OPENUBEM_ROOF_SUN_FIX", raising=False)
+        assert _roof_sun_fix_enabled() is True
+
+    @pytest.mark.parametrize(
+        "value", ["0", "false", "off", " FALSE ", " Off ", "0\n", "no", ""]
+    )
+    def test_roof_sun_fix_opt_out(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        """Explicit opt-out values disable the roof-sun fix."""
+        monkeypatch.setenv("OPENUBEM_ROOF_SUN_FIX", value)
+        assert _roof_sun_fix_enabled() is False
+
+    @pytest.mark.parametrize("value", ["1", "true", "on", " TRUE ", " On "])
+    def test_roof_sun_fix_opt_in(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        """Explicit opt-in values keep the roof-sun fix enabled."""
+        monkeypatch.setenv("OPENUBEM_ROOF_SUN_FIX", value)
+        assert _roof_sun_fix_enabled() is True
+
+    def test_expose_outdoor_roofs_filters_and_counts(self) -> None:
+        """Flip only unexposed outdoor roof-like faces and return exact count."""
+        idf = _fresh_idf()
+        specs = [
+            ("R_OUT_BOTH", "Roof", "Outdoors", "NoSun", "NoWind"),
+            ("C_OUT_SUN", "Ceiling", "Outdoors", "NoSun", "WindExposed"),
+            ("RC_OUT_WIND", "RoofCeiling", "Outdoors", "SunExposed", "NoWind"),
+            ("R_OUT_OK", "Roof", "Outdoors", "SunExposed", "WindExposed"),
+            ("R_SURF", "Roof", "Surface", "NoSun", "NoWind"),
+            ("R_ADIAB", "Roof", "Adiabatic", "NoSun", "NoWind"),
+            ("R_GROUND", "Roof", "Ground", "NoSun", "NoWind"),
+            ("W_OUT", "Wall", "Outdoors", "NoSun", "NoWind"),
+            ("F_OUT", "Floor", "Outdoors", "NoSun", "NoWind"),
+        ]
+        for name, stype, bc, sun, wind in specs:
+            idf.newidfobject(
+                "BUILDINGSURFACE:DETAILED",
+                Name=name,
+                Surface_Type=stype,
+                Zone_Name="ZoneA",
+                Outside_Boundary_Condition=bc,
+                Sun_Exposure=sun,
+                Wind_Exposure=wind,
+            )
+
+        changed = _expose_outdoor_roofs(idf)
+        assert changed == 3
+
+        by_name = {s.Name: s for s in idf.idfobjects["BUILDINGSURFACE:DETAILED"]}
+        for name in ("R_OUT_BOTH", "C_OUT_SUN", "RC_OUT_WIND", "R_OUT_OK"):
+            assert by_name[name].Sun_Exposure == "SunExposed"
+            assert by_name[name].Wind_Exposure == "WindExposed"
+        for name in ("R_SURF", "R_ADIAB", "R_GROUND", "W_OUT", "F_OUT"):
+            assert by_name[name].Sun_Exposure == "NoSun"
+            assert by_name[name].Wind_Exposure == "NoWind"
+
+    def test_pair_interfloor_surfaces_respects_default_and_opt_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``_pair_interfloor_surfaces`` exposes roofs by default and skips on '0'."""
+        quad = [(0, 0, 3.0), (10, 0, 3.0), (10, 10, 3.0), (0, 10, 3.0)]
+
+        idf_default = _fresh_idf()
+        _make_coord_surf(
+            idf_default,
+            "ROOF_DEF",
+            "ZoneA",
+            "Roof",
+            quad,
+            bc="Outdoors",
+            sun="NoSun",
+            wind="NoWind",
+        )
+        monkeypatch.delenv("OPENUBEM_ROOF_SUN_FIX", raising=False)
+        _pair_interfloor_surfaces(idf_default)
+        roof_def = idf_default.idfobjects["BUILDINGSURFACE:DETAILED"][0]
+        assert roof_def.Sun_Exposure == "SunExposed"
+        assert roof_def.Wind_Exposure == "WindExposed"
+
+        idf_off = _fresh_idf()
+        _make_coord_surf(
+            idf_off,
+            "ROOF_OFF",
+            "ZoneA",
+            "Roof",
+            quad,
+            bc="Outdoors",
+            sun="NoSun",
+            wind="NoWind",
+        )
+        monkeypatch.setenv("OPENUBEM_ROOF_SUN_FIX", "0")
+        _pair_interfloor_surfaces(idf_off)
+        roof_off = idf_off.idfobjects["BUILDINGSURFACE:DETAILED"][0]
+        assert roof_off.Sun_Exposure == "NoSun"
+        assert roof_off.Wind_Exposure == "NoWind"
+
+    def test_extrude_geometry_default_exposes_clockwise_roof(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Default (env unset) ``extrude_geometry`` exposes clockwise roof."""
+        from shapely.geometry.polygon import orient
+
+        from openubem.geometry.zoning import build_zones
+
+        monkeypatch.delenv("OPENUBEM_ROOF_SUN_FIX", raising=False)
+        monkeypatch.setenv("OPENUBEM_RUST_EXTRUDER", "0")
+        poly = orient(box(0, 0, 12, 9), sign=-1.0)
+        zones = build_zones(
+            "t_default",
+            poly,
+            "MidriseApartment",
+            1,
+            "one_zone_per_floor",
+            floor_to_floor_m=3.0,
+        )
+        idf = _fresh_idf()
+        extrude_geometry(idf, zones, [])
+        roofs = [
+            s
+            for s in idf.idfobjects["BUILDINGSURFACE:DETAILED"]
+            if s.Surface_Type.lower() == "roof"
+        ]
+        assert len(roofs) == 1
+        assert roofs[0].Sun_Exposure.lower() == "sunexposed"
+        assert roofs[0].Wind_Exposure.lower() == "windexposed"
 
 
 class TestMultiStoreyStacking:

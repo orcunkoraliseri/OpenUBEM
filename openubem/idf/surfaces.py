@@ -165,8 +165,19 @@ def _pair_interfloor_surfaces(idf: GeomIDF) -> None:
 
 
 def _roof_sun_fix_enabled() -> bool:
-    """``OPENUBEM_ROOF_SUN_FIX`` switch (default ``"0"`` until the parity check, FINDING 302)."""
-    return os.environ.get("OPENUBEM_ROOF_SUN_FIX", "0").strip().lower() in {"1", "true", "on"}
+    """Return whether ``OPENUBEM_ROOF_SUN_FIX`` is enabled (FINDING 302).
+
+    Defaults to ON (``"1"``) after the 40/40 U.S. parity check and U.S.
+    (398/400) and EU (184/184) roof-sun samples passed. Set
+    ``OPENUBEM_ROOF_SUN_FIX`` to ``"0"``, ``"false"``, or ``"off"`` (any value
+    outside ``{"1", "true", "on"}``) to opt out for reproducing legacy/frozen
+    runs.
+
+    Returns:
+        ``True`` if the outdoor roof sun/wind exposure fix should run.
+    """
+    val = os.environ.get("OPENUBEM_ROOF_SUN_FIX", "1").strip().lower()
+    return val in {"1", "true", "on"}
 
 
 def _expose_outdoor_roofs(idf: GeomIDF) -> int:
