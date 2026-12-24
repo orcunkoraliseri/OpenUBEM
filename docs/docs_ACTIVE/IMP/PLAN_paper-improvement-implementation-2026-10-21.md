@@ -888,3 +888,11 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Energy, EnergyPlus 23.1, 29 affected buildings (smallest files, recomputed from SQL, 174 values, 0 mismatches), floor-area pooled:** inside walls only: total -15.3 %, heating -53.2 %, cooling -14.0 %, fans -18.5 %. With outward walls too: total -13.8 %, heating -53.5 %, cooling -9.9 %, fans -14.0 %. Rough figure for the whole development baseline, not simulated: total about -4 %, heating about -30 %.
 - **Test status:** 6 new tests pass; the 20 builder test files show the same 3 failures as before.
 - **Not done:** repair of the 8,823 U.S. files (after CP-10); the 24 buildings with left-over walls; no published result regenerated. T27/CP-10 stays on the unchanged files.
+
+#### T25e — roof sun in the runner, midrise heating — audited and merged 2026-12-24
+- **Artifacts:** `us_gpusim_runner.py` (roof step on by default, `--no-expose-roofs`), `general_model.py`, `general_common.h`, `general_host.py`, `general_cuda.py`, new tests `test_us_roof_exposure.py`, `test_us_sizing_and_people.py`.
+- **Causes fixed:** the sizing pass used the wrong weekdays; people heat used a fixed 0.6 sensible share where EnergyPlus `autocalculate` depends on zone air temperature.
+- **200 development buildings, manager rescored:** heating -1.3 %, cooling -3.0 %, fans +0.8 %, total -0.3 %, median 0.3 %. Midrise (60): heating +2.4 %, fans +0.6 %, cooling -3.0 %.
+- **Open:** the people-heat constants were written from memory and match one EnergyPlus run (0.2 %); not found by search in our copy of the Engineering Reference, source line still to be cited. Quick-service restaurant cooling -6.8 % (n=9). One supermarket heating -53 %. PEOPLE with a numeric sensible fraction still use 0.6.
+- **Test status:** 8 known failures only; 160 European homes byte-identical. Card path not run yet for this change.
+- **Resources, owner 2026-12-24 evening:** Colab and Speed NVIDIA cards allowed for this work (replaces the earlier "not used" ruling). Account limit on Speed: 4 cards in total, shared with the other projects.

@@ -19,6 +19,7 @@ from openubem.gpusim.general_model import (
     GeneralBatch,
     check_weather_steps,
     coil_outputs,
+    zone_hour_inputs,
     needs_sizing,
     size_zone_systems,
     sizing_batch,
@@ -673,7 +674,8 @@ def run_general_host(
     wu_days = np.zeros(b_size, dtype=np.int32)
 
     has_sys = batch.zone_sys is not None
-    has_water = batch.zone_water is not None
+    zone_hour = zone_hour_inputs(batch)
+    has_water = zone_hour is not None
     sys_out = (
         np.zeros((z_tot, SYS_OUT_STRIDE), dtype=np.float32)
         if has_sys
@@ -809,7 +811,7 @@ def run_general_host(
         zone_sys=_f32(batch.zone_sys if has_sys else np.zeros(1, dtype=np.float32)),
         zone_sys_out=sys_out.ctypes.data_as(_C_FLOAT_P),
         has_water=1 if has_water else 0,
-        zone_water=_f32(batch.zone_water if has_water else np.zeros(1, dtype=np.float32)),
+        zone_water=_f32(zone_hour if has_water else np.zeros(1, dtype=np.float32)),
     )
 
     t0 = time.perf_counter()

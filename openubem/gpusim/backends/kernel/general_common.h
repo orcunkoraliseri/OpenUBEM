@@ -292,6 +292,13 @@ GPUSIM_FN void gen_down_interp_4(
     }
 }
 
+GPUSIM_FN float gen_people_sensible(float t, float m) {
+    float s = 6.461927f + 0.946892f * m + 0.0000255737f * m * m + 7.139322f * t
+        - 0.0627909f * t * m + 0.0000589172f * t * m * m - 0.198550f * t * t
+        + 0.000940018f * t * t * m - 0.00000149532f * t * t * m * m;
+    return GPUSIM_FMIN(m, GPUSIM_FMAX(0.0f, s));
+}
+
 GPUSIM_FN void gen_zone_air_step_1(
     float t_mat, float w_z, float pb, float vol, float dt_sec,
     const float xmat[4], const float w_prev[4],
@@ -490,7 +497,7 @@ GPUSIM_FN void gen_zone_sys_step(
         float pws_z = us_sz_psat(t_mat);
         float cap = (0.621945f * pws_z / (pb - pws_z) - w_z) * m_zone;
         float m_water = GPUSIM_FMIN(water[2] * cap / dt_sec, water[3]);
-        q_gain_conv += q_water;
+        q_gain_conv += q_water + water[5] * gen_people_sensible(t_mat, water[6]);
         w_hist4[0] += m_water * dt_sec / (3.0f * m_zone);
     }
     pw[0] = 0.0f;
@@ -847,7 +854,12 @@ GPUSIM_FN void gen_step_building(
         float flr_alpha = zone_floor_alpha_eff[z];
         float q_diff_pool = q_td + ((flr_a > 1.0e-6f) ? (1.0f - flr_alpha) * q_tb : q_tb);
         float q_diff_inc = q_diff_pool / GPUSIM_FMAX(zone_total_op_aa[z], 1.0e-12f);
-        float q_rad_inc = zone_gain_rad_hr[z * 8760 + hr] / GPUSIM_FMAX(zone_total_eps_area[z], 1.0e-12f);
+        float q_rad_people = 0.0f;
+        if (has_water) {
+            long long row = (long long)(z * 8760 + hr) * 7;
+            q_rad_people = zone_water[row + 4] * gen_people_sensible(t_mat[z], zone_water[row + 6]);
+        }
+        float q_rad_inc = (zone_gain_rad_hr[z * 8760 + hr] + q_rad_people) / GPUSIM_FMAX(zone_total_eps_area[z], 1.0e-12f);
 
         for (int s = zs0; s < zs1; ++s) {
             int bnd = surf_boundary[s];
@@ -1113,7 +1125,7 @@ GPUSIM_FN void gen_step_building(
             q_gain_c, heat_sp, cool_sp, max_ht, min_ct, has_hvac, has_cool, w_site,
             &zt_new, &w_new, &sh, &th, &sc, &tc,
             &coil_h, &coil_c, &coil_lat, &flow_h, &flow_c, sz_state, pw,
-                    has_water ? zone_water + (long long)(z * 8760 + hr) * 4 : 0
+                    has_water ? zone_water + (long long)(z * 8760 + hr) * 7 : 0
         );
 
         float ztav = zt_new;
@@ -1158,7 +1170,7 @@ GPUSIM_FN void gen_step_building(
                     q_gain_c, heat_sp, cool_sp, max_ht, min_ct, has_hvac, has_cool, w_site,
                     &zts, &wns, &shs, &ths, &scs, &tcs,
                     &chs, &ccs, &cls, &fhs, &fcs, sz_state, pws_sub,
-                    has_water ? zone_water + (long long)(z * 8760 + hr) * 4 : 0
+                    has_water ? zone_water + (long long)(z * 8760 + hr) * 7 : 0
                 );
                 b_mat = zts; b_w = wns;
                 b_dsx[3] = b_dsx[2]; b_dsx[2] = b_dsx[1]; b_dsx[1] = b_dsx[0]; b_dsx[0] = b_mat;
@@ -1494,7 +1506,12 @@ GPUSIM_FN void gen_step_zone(
         float flr_alpha = zone_floor_alpha_eff[z];
         float q_diff_pool = q_td + ((flr_a > 1.0e-6f) ? (1.0f - flr_alpha) * q_tb : q_tb);
         float q_diff_inc = q_diff_pool / GPUSIM_FMAX(zone_total_op_aa[z], 1.0e-12f);
-        float q_rad_inc = zone_gain_rad_hr[z * 8760 + hr] / GPUSIM_FMAX(zone_total_eps_area[z], 1.0e-12f);
+        float q_rad_people = 0.0f;
+        if (has_water) {
+            long long row = (long long)(z * 8760 + hr) * 7;
+            q_rad_people = zone_water[row + 4] * gen_people_sensible(t_mat[z], zone_water[row + 6]);
+        }
+        float q_rad_inc = (zone_gain_rad_hr[z * 8760 + hr] + q_rad_people) / GPUSIM_FMAX(zone_total_eps_area[z], 1.0e-12f);
 
         for (int s = zs0; s < zs1; ++s) {
             int bnd = surf_boundary[s];
@@ -1773,7 +1790,7 @@ GPUSIM_FN void gen_step_zone(
         q_gain_c, heat_sp, cool_sp, max_ht, min_ct, has_hvac, has_cool, w_site,
         &zt_new, &w_new, &sh, &th, &sc, &tc,
         &coil_h, &coil_c, &coil_lat, &flow_h, &flow_c, sz_state, pw,
-                    has_water ? zone_water + (long long)(z * 8760 + hr) * 4 : 0
+                    has_water ? zone_water + (long long)(z * 8760 + hr) * 7 : 0
     );
 
     float ztav = zt_new;
@@ -1818,7 +1835,7 @@ GPUSIM_FN void gen_step_zone(
                 q_gain_c, heat_sp, cool_sp, max_ht, min_ct, has_hvac, has_cool, w_site,
                 &zts, &wns, &shs, &ths, &scs, &tcs,
                 &chs, &ccs, &cls, &fhs, &fcs, sz_state, pws_sub,
-                    has_water ? zone_water + (long long)(z * 8760 + hr) * 4 : 0
+                    has_water ? zone_water + (long long)(z * 8760 + hr) * 7 : 0
             );
             b_mat = zts; b_w = wns;
             b_dsx[3] = b_dsx[2]; b_dsx[2] = b_dsx[1]; b_dsx[1] = b_dsx[0]; b_dsx[0] = b_mat;

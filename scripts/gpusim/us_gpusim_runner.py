@@ -40,6 +40,7 @@ from openubem.gpusim.subset import parse_expidf
 from openubem.gpusim.us_adapter import (
     adapt_us_idf_for_gpusim,
     apply_retrofit_measures_to_idf_text,
+    expose_us_roofs,
 )
 from openubem.gpusim.us_other_energy import (
     KEY_EUI_COLUMNS,
@@ -77,6 +78,7 @@ CASE_LIST_SOURCE: str = "case-list"
 LEGACY_SOURCE: str = "legacy-archive"
 GATE_TOLERANCE: float = 0.01
 GATE_MIN_PASS_FRACTION: float = 0.99
+ROOF_REPORT_NAME = "roof_exposure.json"
 GATE_CSV_NAME: str = "us_gpusim_input_gate_buildings.csv"
 GATE_EXCEPTIONS_CSV_NAME: str = "us_gpusim_input_gate_exceptions.csv"
 SEPARATE_END_USES: dict[str, str] = {
@@ -123,6 +125,7 @@ class BuildingRecord:
     idf_source: str
     idf_sha256: str
     idf_file: str
+    roofs_exposed: int = 0
 
 
 class InputError(RuntimeError):
@@ -187,6 +190,34 @@ def _adapt_raw_idf(raw_idf: str) -> str:
     """Worker-safe wrapper returning only adapted IDF text."""
     adapted_idf, _ = adapt_us_idf_for_gpusim(raw_idf)
     return adapted_idf
+
+
+def _read_us_idf(payload: bytes, expose_roofs: bool) -> tuple[str, int]:
+    """Decode one raw U.S. IDF and apply the roof exposure step when on."""
+    text = payload.decode("utf-8", errors="replace")
+    return expose_us_roofs(text) if expose_roofs else (text, 0)
+
+
+def _write_roof_report(
+    out_dir: Path, records: list[BuildingRecord], enabled: bool
+) -> None:
+    """Record whether roof exposure was on and how many surfaces changed."""
+    counts = {f"{r.cell}:{r.osm_id}": r.roofs_exposed for r in records}
+    report = {
+        "expose_roofs": enabled,
+        "buildings": len(records),
+        "buildings_changed": sum(n > 0 for n in counts.values()),
+        "roofs_changed": sum(counts.values()),
+        "roofs_changed_by_building": counts,
+    }
+    (out_dir / ROOF_REPORT_NAME).write_text(
+        json.dumps(report, indent=1) + "\n", encoding="utf-8"
+    )
+    print(
+        f"roof exposure {'on' if enabled else 'off'}: {report['roofs_changed']} "
+        f"roofs changed in {report['buildings_changed']} of {len(records)} buildings",
+        flush=True,
+    )
 
 
 def _source_label(sources: Any) -> str:
@@ -275,6 +306,7 @@ def _load_adopted_buildings(
     max_workers: int = 1,
     progress_path: Path | None = None,
     progress_mirror: Path | None = None,
+    expose_roofs: bool = True,
 ) -> list[BuildingRecord]:
     """Load and adapt each building's U.S. IDF with percentage progress logging.
 
@@ -287,6 +319,7 @@ def _load_adopted_buildings(
         max_workers: Process count used to adapt IDFs.
         progress_path: Progress heartbeat JSON path.
         progress_mirror: Optional mirror of the heartbeat.
+        expose_roofs: Give outdoor roofs sun and wind before adapting.
 
     Returns:
         One record per selected building.
@@ -325,6 +358,7 @@ def _load_adopted_buildings(
     )
     meta_rows: list[tuple[str, str, str, str, str, float, str, str, str, str]] = []
     raw_idfs: list[str] = []
+    roof_counts: list[int] = []
     zips: dict[str, zipfile.ZipFile] = {}
     try:
         for r_idx, row in enumerate(df.itertuples(index=False)):
@@ -345,7 +379,9 @@ def _load_adopted_buildings(
             else:
                 source, path, idf_file = resolved[r_idx]
                 payload = path.read_bytes()
-            raw_idfs.append(payload.decode("utf-8", errors="replace"))
+            raw_text, n_roofs = _read_us_idf(payload, expose_roofs)
+            raw_idfs.append(raw_text)
+            roof_counts.append(n_roofs)
             meta_rows.append(
                 (
                     cell,
@@ -396,8 +432,9 @@ def _load_adopted_buildings(
             idf_source=meta[7],
             idf_sha256=meta[8],
             idf_file=meta[9],
+            roofs_exposed=n_roofs,
         )
-        for meta, adapted in zip(meta_rows, adapted_texts)
+        for meta, adapted, n_roofs in zip(meta_rows, adapted_texts, roof_counts)
     ]
     tracker.finish(detail=f"loaded {len(records)} adapted IDFs")
     return records
@@ -778,9 +815,11 @@ def run_check_inputs(args: argparse.Namespace) -> None:
         max_workers=eff_workers,
         progress_path=status_path,
         progress_mirror=mirror_path,
+        expose_roofs=args.expose_roofs,
     )
     if not records:
         raise ValueError("No buildings matched the requested cells/filter")
+    _write_roof_report(out_dir, records, args.expose_roofs)
     epw_paths = _resolve_epw_paths(
         [r.epw_name for r in records],
         [Path(d) for d in (args.weather_dir or [])],
@@ -969,9 +1008,11 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
         max_workers=eff_workers,
         progress_path=status_path,
         progress_mirror=mirror_path,
+        expose_roofs=args.expose_roofs,
     )
     if not records:
         raise ValueError("No buildings matched the requested cells/filter")
+    _write_roof_report(out_dir, records, args.expose_roofs)
 
     epw_paths = _resolve_epw_paths(
         [r.epw_name for r in records],
@@ -1122,6 +1163,7 @@ def _run_signature(
     *,
     backend: str,
     shading: bool,
+    expose_roofs: bool = True,
 ) -> dict[str, object]:
     """Describe what a partial per-building file was computed from."""
     measures = json.dumps(measure_specs, sort_keys=True, default=str)
@@ -1138,6 +1180,7 @@ def _run_signature(
         "vintage": VINTAGE_STAMP,
         "backend": backend,
         "shading": shading,
+        "roof exposure": expose_roofs,
     }
 
 
@@ -1206,9 +1249,11 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
         max_workers=eff_workers,
         progress_path=status_path,
         progress_mirror=mirror_path,
+        expose_roofs=args.expose_roofs,
     )
     if not records:
         raise ValueError("No buildings matched the requested cells/filter")
+    _write_roof_report(out_dir, records, args.expose_roofs)
 
     epw_paths = _resolve_epw_paths(
         [r.epw_name for r in records],
@@ -1263,6 +1308,7 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
         epw_paths,
         backend=backend,
         shading=not args.no_shading,
+        expose_roofs=args.expose_roofs,
     )
     header = ""
     kept_lines: list[str] = []
@@ -1744,7 +1790,7 @@ def run_check_physics(args: argparse.Namespace) -> None:
             str(row.stem), str(row.city), str(row.source), idf_root
         )
         raw_bytes = idf_path.read_bytes()
-        raw_txt = raw_bytes.decode("utf-8", errors="replace")
+        raw_txt, n_roofs = _read_us_idf(raw_bytes, args.expose_roofs)
         adapted_txt, _ = adapt_us_idf_for_gpusim(raw_txt)
         raw_by_stem[str(row.stem)] = raw_txt
         sys_by_stem[str(row.stem)] = classify_system_type(raw_txt)
@@ -1761,8 +1807,10 @@ def run_check_physics(args: argparse.Namespace) -> None:
                 idf_source=str(row.source),
                 idf_sha256=hashlib.sha256(raw_bytes).hexdigest(),
                 idf_file=str(idf_path),
+                roofs_exposed=n_roofs,
             )
         )
+    _write_roof_report(out_dir, records, args.expose_roofs)
 
     backend = _select_backend(args.device)
     cop_table = _load_cop_table()
@@ -1931,6 +1979,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--workers", type=int, default=max(1, os.cpu_count() or 1))
         sp.add_argument("--progress-file", type=str, default=None)
         sp.add_argument("--progress-mirror", type=str, default=None)
+        sp.add_argument(
+            "--expose-roofs", action=argparse.BooleanOptionalAction, default=True
+        )
         if cmd_name != "check-inputs":
             sp.add_argument("--device", type=str, default="auto")
             sp.add_argument("--batch-size", type=int, default=256)

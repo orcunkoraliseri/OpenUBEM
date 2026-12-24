@@ -13,6 +13,7 @@ from openubem.gpusim.general_model import (
     GeneralBatch,
     check_weather_steps,
     coil_outputs,
+    zone_hour_inputs,
     needs_sizing,
     size_zone_systems,
     sizing_batch,
@@ -1042,13 +1043,14 @@ def run_general_cuda(
     block = (block_size,)
 
     has_sys = batch.zone_sys is not None
-    has_water = batch.zone_water is not None
+    zone_hour = zone_hour_inputs(batch)
+    has_water = zone_hour is not None
     g_sys = (
         np.int32(1 if has_sys else 0),
         cp.asarray(batch.zone_sys) if has_sys else cp.zeros(1, dtype=cp.float32),
         cp.zeros((z_tot, SYS_OUT_STRIDE), dtype=cp.float32) if has_sys else cp.zeros(1, dtype=cp.float32),
         np.int32(1 if has_water else 0),
-        cp.asarray(batch.zone_water) if has_water else cp.zeros(1, dtype=cp.float32),
+        cp.asarray(zone_hour) if has_water else cp.zeros(1, dtype=cp.float32),
     )
 
     cp.cuda.Stream.null.synchronize()

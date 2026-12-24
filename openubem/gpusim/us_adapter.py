@@ -492,6 +492,38 @@ def _zone_no_cooling_blocks(objects: list[ParsedIdfObject]) -> list[str]:
     ]
 
 
+def expose_us_roofs(text: str) -> tuple[str, int]:
+    """Give outdoor roofs and ceilings sun and wind exposure (FINDING 302).
+
+    Returns the text and the number of surfaces changed.
+    """
+    pieces = re.split(r"(?<=;)", text)
+    changed = 0
+    for i, piece in enumerate(pieces):
+        body = re.sub(r"![^\n]*", "", piece).strip().rstrip(";")
+        fields = [value.strip().upper() for value in body.split(",")]
+        if fields[0] != "BUILDINGSURFACE:DETAILED":
+            continue
+        if fields[2] not in ("ROOF", "CEILING", "ROOFCEILING"):
+            continue
+        boundary = next(
+            (
+                k
+                for k in range(4, 9)
+                if fields[k] in ("OUTDOORS", "SURFACE", "ADIABATIC", "GROUND")
+            ),
+            None,
+        )
+        if boundary is None or fields[boundary] != "OUTDOORS":
+            continue
+        if fields[boundary + 2 : boundary + 4] == ["SUNEXPOSED", "WINDEXPOSED"]:
+            continue
+        piece = re.sub(r"\bNoSun\b", "SunExposed", piece, count=1, flags=re.I)
+        pieces[i] = re.sub(r"\bNoWind\b", "WindExposed", piece, count=1, flags=re.I)
+        changed += 1
+    return "".join(pieces), changed
+
+
 def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
     """Strip HVAC, DHW and generation objects and emit IdealLoads per zone.
 

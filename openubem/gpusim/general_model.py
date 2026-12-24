@@ -422,6 +422,8 @@ class GeneralBatch:
     zone_sys_sized: bool = False
 
     zone_water: np.ndarray | None = None        # [Z, 8760, 4] float32
+    zone_sizing_day_shift: np.ndarray | None = None  # [Z] int32
+    zone_people: np.ndarray | None = None  # [Z, 8760, 3] float32
 
 
 WATER_DENSITY: float = 1000.0
@@ -561,6 +563,21 @@ def _zone_systems(
             member["v_oa"] = member["v_oa"] * scale
 
 
+ZONE_HOUR_STRIDE: int = 7
+
+
+def zone_hour_inputs(batch: GeneralBatch) -> np.ndarray | None:
+    """Per zone and hour kernel inputs: four water terms, then three of people."""
+    if batch.zone_water is None and batch.zone_people is None:
+        return None
+    out = np.zeros((batch.n_zones_total, 8760, ZONE_HOUR_STRIDE), dtype=np.float32)
+    if batch.zone_water is not None:
+        out[:, :, :4] = batch.zone_water
+    if batch.zone_people is not None:
+        out[:, :, 4:] = batch.zone_people
+    return out
+
+
 def needs_sizing(batch: GeneralBatch) -> bool:
     """True when the batch has HVAC systems whose design flows are not set yet."""
     return batch.zone_sys is not None and not batch.zone_sys_sized
@@ -573,7 +590,51 @@ def sizing_batch(batch: GeneralBatch) -> GeneralBatch:
     zone_sys = batch.zone_sys.copy()
     zone_sys[:, 2] = 0.0
     zone_sys[:, SYS_HDR + 8760 :] = 1.0
-    return replace(batch, zone_sys=zone_sys, zone_sys_sized=True)
+    return replace(
+        batch, zone_sys=zone_sys, zone_sys_sized=True, **_sizing_calendar(batch)
+    )
+
+
+def _sizing_calendar(batch: GeneralBatch) -> dict[str, np.ndarray]:
+    """Hourly zone inputs on the weekdays of ``SizingPeriod:WeatherFileDays``.
+
+    The schedules are weekly, so a sizing day takes the run-period day with the
+    same weekday, ``shift`` days later (a week earlier past 31 December).
+    """
+    shift = batch.zone_sizing_day_shift
+    if shift is None or not np.any(shift):
+        return {}
+    names = (
+        "zone_heat_sp_hr",
+        "zone_cool_sp_hr",
+        "zone_gain_conv_hr",
+        "zone_gain_rad_hr",
+        "zone_vent_flow_hr",
+        "zone_water",
+        "zone_people",
+    )
+    out = {n: getattr(batch, n).copy() for n in names if getattr(batch, n) is not None}
+    for z, days in enumerate(shift):
+        if days == 0:
+            continue
+        source = np.arange(365) + int(days)
+        source[source >= 365] -= 7
+        hours = (source[:, None] * 24 + np.arange(24)).ravel()
+        for name, values in out.items():
+            values[z] = getattr(batch, name)[z][hours]
+    return out
+
+
+def _sizing_day_shift(
+    periods: list[ParsedIdfObject], run_start_dow: int, dow_map: dict[str, int]
+) -> int:
+    """Weekday offset of a whole-year weather-file sizing period from the run."""
+    for period in periods:
+        span = [int(_float_field(period, k, 0.0)) for k in range(1, 5)]
+        if span == [1, 1, 12, 31]:
+            sizing_dow = dow_map.get(_field(period, 5, "Monday").casefold(), 1)
+            return (sizing_dow - run_start_dow) % 7
+    return 0
 
 
 def size_zone_systems(batch: GeneralBatch, peak_flow: np.ndarray) -> GeneralBatch:
@@ -1241,6 +1302,7 @@ def _compile_one_general_building(
         zd["design_people"] = 0.0
         zd["sys"] = None
         zd["water_hr"] = None
+        zd["people_hr"] = None
         zd["lights_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["equip_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["gas_equip_w_hr"] = np.zeros(8760, dtype=np.float64)
@@ -1338,6 +1400,19 @@ def _compile_one_general_building(
             _field(ppl, 9), const_scheds, compact_scheds, file_scheds, search_dirs, 120.0
         )
         f_rad = _float_field(ppl, 7, 0.3)
+        if _field(ppl, 8).casefold() in ("", "autocalculate"):
+            if not np.any(act_sch):
+                continue
+            if zd["people_hr"] is None:
+                zd["people_hr"] = np.zeros((8760, 3), dtype=np.float64)
+            count = n_ppl * occ_sch
+            total = zd["people_hr"][:, 0] + zd["people_hr"][:, 1]
+            zd["people_hr"][:, 2] = (
+                zd["people_hr"][:, 2] * total + act_sch * count
+            ) / np.maximum(total + count, 1.0e-12)
+            zd["people_hr"][:, 0] += count * f_rad
+            zd["people_hr"][:, 1] += count * (1.0 - f_rad)
+            continue
         # Approx sensible fraction ~0.6 of total metabolic activity
         q_sens = n_ppl * occ_sch * act_sch * 0.6
         zd["gain_rad_hr"] += q_sens * f_rad
@@ -1569,6 +1644,9 @@ def _compile_one_general_building(
 
     return {
         "building_id": bldg_id,
+        "sizing_day_shift": _sizing_day_shift(
+            by_type.get("SIZINGPERIOD:WEATHERFILEDAYS", []), start_dow, dow_map
+        ),
         "rung": rung,
         "steps_per_hour": sph,
         "terrain_idx": terrain_idx,
@@ -1946,6 +2024,13 @@ def pack_compiled_general_buildings(
         else np.zeros(0, dtype=np.float32)
     )
 
+    zone_people = None
+    people_rows = [zd.get("people_hr") for item in compiled for zd in item["zones"]]
+    if any(row is not None for row in people_rows):
+        zone_people = np.zeros((z_total, 8760, 3), dtype=np.float32)
+        for z, row in enumerate(people_rows):
+            if row is not None:
+                zone_people[z] = row
     zone_water = None
     water_rows = [zd["water_hr"] for item in compiled for zd in item["zones"]]
     if any(row is not None for row in water_rows):
@@ -1976,6 +2061,15 @@ def pack_compiled_general_buildings(
 
     return GeneralBatch(
         zone_water=zone_water,
+        zone_people=zone_people,
+        zone_sizing_day_shift=np.asarray(
+            [
+                item.get("sizing_day_shift", 0)
+                for item in compiled
+                for _ in item["zones"]
+            ],
+            dtype=np.int32,
+        ),
         zone_sys=zone_sys,
         zone_sys_info=zone_sys_info if zone_sys is not None else None,
         batch_size=n_bldg,
