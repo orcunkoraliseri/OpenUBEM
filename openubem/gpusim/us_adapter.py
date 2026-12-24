@@ -58,6 +58,62 @@ _ZONELIST_USER_TYPES: frozenset[str] = frozenset(
     }
 )
 
+_ZONE_TEMPLATES: dict[str, dict[str, object]] = {
+    "HVACTEMPLATE:ZONE:UNITARY": {
+        "system": 1, "oa": 6, "dsoa": 21, "distribution": 22, "supply_max": (3,),
+        "sizing": (4, 5), "t_cool": (15, 16, 12.8), "t_heat": (18, 19, 50.0),
+    },
+    "HVACTEMPLATE:ZONE:VAV": {
+        "system": 1, "oa": 10, "dsoa": 20, "distribution": 33, "supply_max": (3,),
+        "sizing": (4, 5), "t_heat": (29, 30, 50.0), "min_method": 6, "min_frac": 7,
+    },
+    "HVACTEMPLATE:ZONE:PTAC": {
+        "oa": 7, "dsoa": 34, "distribution": 35, "supply_max": (2, 3),
+        "sizing": (5, 6), "t_cool": (28, 29, 14.0), "t_heat": (31, 32, 50.0),
+        "availability": 11, "fan_mode": 12, "doas": 27,
+    },
+    "HVACTEMPLATE:ZONE:PTHP": {
+        "oa": 7, "dsoa": 44, "distribution": 45, "supply_max": (2, 3),
+        "sizing": (5, 6), "t_cool": (38, 39, 14.0), "t_heat": (41, 42, 50.0),
+        "availability": 11, "fan_mode": 12, "doas": 37,
+    },
+    "HVACTEMPLATE:ZONE:WATERTOAIRHEATPUMP": {
+        "oa": 7, "dsoa": 39, "distribution": 40, "supply_max": (2, 3),
+        "sizing": (5, 6), "t_cool": (32, 33, 14.0), "t_heat": (35, 36, 50.0),
+        "availability": 11, "fan_mode": 12, "doas": 30,
+    },
+    "HVACTEMPLATE:ZONE:FANCOIL": {
+        "oa": 5, "dsoa": 25, "distribution": 26, "supply_max": (2,),
+        "sizing": (3, 4), "t_cool": (21, 16, 14.0), "t_heat": (23, None, 50.0),
+        "availability": 9, "capacity_control": 27, "oa_schedule": 30, "doas": 20,
+    },
+}
+
+_SYSTEM_TEMPLATES: dict[str, dict[str, object]] = {
+    "HVACTEMPLATE:SYSTEM:UNITARY": {
+        "zone": "HVACTEMPLATE:ZONE:UNITARY", "availability": 1, "fan_mode": 4,
+        "min_oa": 22, "min_oa_schedule": 23, "economizer": 24, "lockout": 25,
+        "limits": (26, 27), "night": 33, "none_fields": (35, 38, 40),
+    },
+    "HVACTEMPLATE:SYSTEM:UNITARYHEATPUMP:AIRTOAIR": {
+        "zone": "HVACTEMPLATE:ZONE:UNITARY", "availability": 1, "fan_mode": 6,
+        "min_oa": 35, "min_oa_schedule": 36, "economizer": 37, "lockout": 38,
+        "limits": (39, 42), "night": 45, "none_fields": (47, 50),
+    },
+    "HVACTEMPLATE:SYSTEM:PACKAGEDVAV": {
+        "zone": "HVACTEMPLATE:ZONE:VAV", "availability": 1, "cool_setpoint": 12,
+        "min_oa": 24, "min_oa_control": 25, "min_oa_schedule": 26, "economizer": 27,
+        "lockout": 28, "limits": (29, 32), "night": 36, "none_fields": (38, 43, 46),
+    },
+    "HVACTEMPLATE:SYSTEM:VAV": {
+        "zone": "HVACTEMPLATE:ZONE:VAV", "availability": 1, "cool_setpoint": 11,
+        "min_oa": 25, "min_oa_control": 26, "min_oa_schedule": 27, "economizer": 28,
+        "lockout": 29, "limits": (30, 31), "night": 38, "none_fields": (40, 45, 48),
+    },
+}
+
+_FRESH_AIR_TYPE = "OpenUBEM:ZoneOutdoorAir"
+
 _MEASURE_ALIASES: dict[str, str] = {
     "lighting_led": "lighting_power_density",
     "lighting_power_density": "lighting_power_density",
@@ -125,11 +181,236 @@ def _zone_lists(
     return lists
 
 
+def _supply_temperature(
+    obj: ParsedIdfObject, spec: tuple[int, int | None, float]
+) -> str:
+    method_idx, value_idx, default = spec
+    method = _field(obj, method_idx, "SupplyAirTemperature")
+    if method.casefold() not in ("supplyairtemperature", "systemsupplyairtemperature"):
+        raise ValueError(
+            f"{obj.raw_type} {_field(obj, 0)!r}: unsupported supply temperature "
+            f"method {method!r}"
+        )
+    if value_idx is None:
+        return f"{default:g}"
+    return _field(obj, value_idx, f"{default:g}")
+
+
+def _outdoor_air_fields(
+    zone: ParsedIdfObject,
+    spec: dict[str, object],
+    dsoa_by_name: dict[str, ParsedIdfObject],
+) -> tuple[list[str], str, bool]:
+    """Method and rates of one zone template, its schedule, and whether it asks.
+
+    Blank fields take the EnergyPlus 23.1 IDD defaults (Flow/Person, 0.00944).
+    """
+    base = int(spec["oa"])
+    method = _field(zone, base, "Flow/Person")
+    person = _field(zone, base + 1, "0.00944")
+    area = _field(zone, base + 2, "0")
+    flow = _field(zone, base + 3, "0")
+    ach = "0"
+    schedule = _field(zone, int(spec["oa_schedule"])) if "oa_schedule" in spec else ""
+    if method.casefold() == "detailedspecification":
+        name = _field(zone, int(spec["dsoa"]))
+        dsoa = dsoa_by_name.get(name.casefold())
+        if dsoa is None:
+            raise ValueError(f"Unknown DesignSpecification:OutdoorAir {name!r}")
+        method = _field(dsoa, 1, "Flow/Person")
+        person = _field(dsoa, 2, "0.00944")
+        area = _field(dsoa, 3, "0")
+        flow = _field(dsoa, 4, "0")
+        ach = _field(dsoa, 5, "0")
+        schedule = _field(dsoa, 6, schedule)
+    rates = {
+        "flow/person": (person,),
+        "flow/area": (area,),
+        "flow/zone": (flow,),
+        "airchanges/hour": (ach,),
+        "sum": (person, area, flow, ach),
+        "maximum": (person, area, flow, ach),
+    }
+    if method.casefold() not in rates:
+        raise ValueError(f"Unsupported outdoor air method: {method}")
+    asks = any((_to_float(v, default=0.0) or 0.0) > 0.0 for v in rates[method.casefold()])
+    return [method, person, area, flow, ach], schedule, asks
+
+
+def _zone_fresh_air_blocks(objects: list[ParsedIdfObject]) -> list[str]:
+    """One ``OpenUBEM:ZoneOutdoorAir`` block per zone whose HVAC brings outdoor air.
+
+    Reads every ``HVACTemplate:Zone:*`` and its system. A system with no outdoor
+    air, no economizer and no availability schedule yields no block.
+
+    Raises:
+        ValueError: A template asks for something the engine does not model.
+    """
+    systems: dict[str, ParsedIdfObject] = {}
+    dsoa_by_name: dict[str, ParsedIdfObject] = {}
+    for obj in objects:
+        if obj.obj_type.startswith("HVACTEMPLATE:SYSTEM:"):
+            systems[_field(obj, 0).casefold()] = obj
+        elif obj.obj_type == "DESIGNSPECIFICATION:OUTDOORAIR":
+            dsoa_by_name[_field(obj, 0).casefold()] = obj
+
+    rows: dict[str, list[tuple[list[str], bool]]] = {}
+    for zone in objects:
+        if not zone.obj_type.startswith("HVACTEMPLATE:ZONE:"):
+            continue
+        if zone.obj_type == "HVACTEMPLATE:ZONE:IDEALLOADSAIRSYSTEM":
+            continue
+        spec = _ZONE_TEMPLATES.get(zone.obj_type)
+        if spec is None:
+            raise ValueError(f"Outdoor air is not supported for {zone.raw_type}")
+        name = _field(zone, 0)
+        oa, oa_schedule, asks = _outdoor_air_fields(zone, spec, dsoa_by_name)
+        if _field(zone, int(spec["distribution"])):
+            raise ValueError(f"{name!r}: zone air distribution effectiveness is not supported")
+        if "doas" in spec and _field(zone, int(spec["doas"])):
+            raise ValueError(f"{name!r}: dedicated outdoor air systems are not supported")
+        supply = [
+            _to_float(_field(zone, i), default=None) for i in spec["supply_max"]
+        ]
+        supply = [v for v in supply if v is not None]
+        sf_heat, sf_cool = (_field(zone, i, "1") for i in spec["sizing"])
+
+        group = name
+        system_type = "SingleFan"
+        system_oa = ""
+        system_oa_schedule = ""
+        availability = ""
+        fan_mode = "Cycling"
+        economizer = "NoEconomizer"
+        min_frac = "0"
+        t_cool = ""
+        if "system" in spec:
+            group = _field(zone, int(spec["system"]))
+            system = systems.get(group.casefold())
+            if system is None:
+                raise ValueError(f"{name!r}: unknown HVAC system {group!r}")
+            sys_spec = _SYSTEM_TEMPLATES.get(system.obj_type)
+            if sys_spec is None or sys_spec["zone"] != zone.obj_type:
+                raise ValueError(f"Outdoor air is not supported for {system.raw_type}")
+            availability = _field(system, int(sys_spec["availability"]))
+            economizer = _field(system, int(sys_spec["economizer"]), "NoEconomizer")
+            system_oa = _field(system, int(sys_spec["min_oa"]), "autosize")
+            system_oa_schedule = _field(system, int(sys_spec["min_oa_schedule"]))
+            if economizer.casefold() not in ("noeconomizer", "differentialdrybulb"):
+                raise ValueError(f"{group!r}: unsupported economizer {economizer!r}")
+            if economizer.casefold() != "noeconomizer":
+                if _field(system, int(sys_spec["lockout"]), "NoLockout").casefold() != "nolockout":
+                    raise ValueError(f"{group!r}: only NoLockout economizers are supported")
+                if any(_field(system, i) for i in sys_spec["limits"]):
+                    raise ValueError(f"{group!r}: economizer limit temperatures are not supported")
+            for i in sys_spec["none_fields"]:
+                if _field(system, i, "None").casefold() != "none":
+                    raise ValueError(
+                        f"{group!r}: heat recovery, dehumidification and humidifiers "
+                        "are not supported"
+                    )
+            night = _field(system, int(sys_spec["night"]), "StayOff")
+            if availability and night.casefold() != "stayoff":
+                raise ValueError(f"{group!r}: unsupported night cycle control {night!r}")
+            if "fan_mode" in sys_spec:
+                fan_mode = _field(system, int(sys_spec["fan_mode"]), "Cycling")
+            if "cool_setpoint" in sys_spec:
+                control = _field(
+                    system, int(sys_spec["min_oa_control"]), "ProportionalMinimum"
+                ).casefold()
+                system_type = (
+                    "VAVProportional" if control == "proportionalminimum" else "VAVFixed"
+                )
+                t_cool = _field(system, int(sys_spec["cool_setpoint"]), "12.8")
+                if _field(zone, int(spec["min_method"]), "Constant").casefold() != "constant":
+                    raise ValueError(f"{name!r}: only a constant VAV minimum flow is supported")
+                min_frac = _field(zone, int(spec["min_frac"]), "0.2")
+        else:
+            availability = _field(zone, int(spec["availability"]))
+            if "fan_mode" in spec:
+                fan_mode = _field(zone, int(spec["fan_mode"]), "Cycling")
+            elif _field(zone, int(spec["capacity_control"])).casefold() != "cyclingfan":
+                fan_mode = "Continuous"
+        if not t_cool:
+            t_cool = _supply_temperature(zone, spec["t_cool"])
+        fields = [
+            name,
+            group,
+            system_type,
+            *oa,
+            oa_schedule,
+            system_oa,
+            system_oa_schedule,
+            availability,
+            fan_mode,
+            t_cool,
+            _supply_temperature(zone, spec["t_heat"]),
+            economizer,
+            min_frac,
+            f"{max(supply):.8g}" if supply else "autosize",
+            sf_heat,
+            sf_cool,
+        ]
+        needed = asks or economizer.casefold() != "noeconomizer" or bool(availability)
+        rows.setdefault(group.casefold(), []).append((fields, needed))
+
+    return [
+        _format_idf_object(_FRESH_AIR_TYPE, fields)
+        for members in rows.values()
+        if any(needed for _, needed in members)
+        for fields, _ in members
+    ]
+
+
+def _zone_skin_loss_blocks(objects: list[ParsedIdfObject]) -> list[str]:
+    """One ``OpenUBEM:ZoneSkinLoss`` (zone, UA W/K, tank C) per water heater standing in a zone.
+
+    Raises:
+        ValueError: The tank setpoint is not constant, or on and off cycle losses differ.
+    """
+    constants = {
+        _field(o, 0).casefold(): _field(o, 2)
+        for o in objects
+        if o.obj_type == "SCHEDULE:CONSTANT"
+    }
+    blocks: list[str] = []
+    for heater in (o for o in objects if o.obj_type == "WATERHEATER:MIXED"):
+        if _field(heater, 19).casefold() != "zone":
+            continue
+        name = _field(heater, 0)
+        off = _to_float(_field(heater, 23)) * _to_float(_field(heater, 24), 1.0)
+        on = _to_float(_field(heater, 25)) * _to_float(_field(heater, 26), 1.0)
+        setpoint = constants.get(_field(heater, 2).casefold())
+        if setpoint is None or abs(on - off) > 1.0e-6:
+            raise ValueError(f"{name}: unsupported water heater tank losses to the zone")
+        blocks.append(
+            _format_idf_object(
+                "OpenUBEM:ZoneSkinLoss", [_field(heater, 21), f"{off:g}", setpoint]
+            )
+        )
+    return blocks
+
+
+def _zone_no_cooling_blocks(objects: list[ParsedIdfObject]) -> list[str]:
+    """One ``OpenUBEM:ZoneNoCooling`` per zone on a unitary system without a cooling coil."""
+    no_coil = {
+        _field(o, 0).casefold()
+        for o in objects
+        if o.obj_type == "HVACTEMPLATE:SYSTEM:UNITARY" and _field(o, 9).casefold() == "none"
+    }
+    return [
+        _format_idf_object("OpenUBEM:ZoneNoCooling", [_field(o, 0)])
+        for o in objects
+        if o.obj_type == "HVACTEMPLATE:ZONE:UNITARY" and _field(o, 1).casefold() in no_coil
+    ]
+
+
 def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
     """Strip HVAC, DHW and generation objects and emit IdealLoads per zone.
 
     Objects naming a ``ZoneList`` become one copy per zone, and the list is
-    dropped.
+    dropped. Zones whose HVAC templates bring outdoor air, run an economizer or
+    follow an availability schedule also get one ``OpenUBEM:ZoneOutdoorAir``.
 
     Args:
         idf_text: Raw EnergyPlus IDF text built for U.S. archetypes.
@@ -166,7 +447,7 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
     zone_lists = _zone_lists(objects, zone_names)
 
     for obj in objects:
-        if obj.obj_type == "ZONELIST":
+        if obj.obj_type in ("ZONELIST", "DESIGNSPECIFICATION:OUTDOORAIR"):
             continue
         if zone_lists:
             if obj.obj_type in _ZONELIST_USER_TYPES:
@@ -228,6 +509,12 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
                 _format_idf_object("HVACTemplate:Zone:IdealLoadsAirSystem", fields)
             )
             ideal_emitted += 1
+
+    kept_blocks.extend(_zone_fresh_air_blocks(objects))
+    kept_blocks.extend(_zone_skin_loss_blocks(objects))
+    kept_blocks.extend(_zone_no_cooling_blocks(objects))
+    if any(o.obj_type == "WINDOWMATERIAL:SIMPLEGLAZINGSYSTEM" for o in objects):
+        kept_blocks.append(_format_idf_object("OpenUBEM:SolarMethod", ["EnergyPlus"]))
 
     summary = {
         "zones": len(zone_names),

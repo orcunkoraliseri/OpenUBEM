@@ -7,6 +7,7 @@ import numpy as np
 from openubem.gpusim.physics.psychro import (
     KELVIN_CONV,
     STEFAN_BOLTZMANN,
+    psy_psat_fn_temp,
     psy_w_fn_tdb_rh_pb,
 )
 from openubem.gpusim.physics.solar import (
@@ -142,7 +143,7 @@ def _read_epw_hourly(
     ws_list: list[float] = []
     wd_list: list[float] = []
     osc_list: list[float] = []
-    rain_list: list[float] = []
+    liq_list: list[float] = []
 
     for line in lines[8:]:
         stripped = line.strip()
@@ -165,20 +166,17 @@ def _read_epw_hourly(
         ws = float(cols[21])
         osc = float(cols[23])
 
-        # EnergyPlus WeatherManager.cc rain flag from WMO present weather codes or liquid precip
-        rain_flag = 0.0
         pwo = cols[26].strip() if len(cols) > 26 else "9"
-        pwc = cols[27].strip() if len(cols) > 27 else "999999999"
-        if pwo == "0" and len(pwc) >= 9:
-            if pwc[1] in "012345678" or pwc[2] in "012345678":
-                rain_flag = 1.0
-        if len(cols) > 33:
-            try:
-                liq = float(cols[33])
-                if 0.6 <= liq < 999.0:
-                    rain_flag = 1.0
-            except ValueError:
-                pass
+        pwc = cols[27].strip().strip("'") if len(cols) > 27 else "999999999"
+        rain_code = pwo == "0" and len(pwc) >= 9 and any(c in "012345678" for c in pwc[:3])
+        try:
+            liq = float(cols[33])
+        except (IndexError, ValueError):
+            liq = 0.0
+        if not 0.0 <= liq < 999.0:
+            liq = 0.0
+        if rain_code and liq == 0.0:
+            liq = 2.0
 
         if db >= 99.9:
             db = miss_db
@@ -219,7 +217,7 @@ def _read_epw_hourly(
         ws_list.append(ws)
         wd_list.append(wd)
         osc_list.append(osc)
-        rain_list.append(rain_flag)
+        liq_list.append(liq)
 
     if len(dry_bulb_list) != 8760:
         raise ValueError(
@@ -243,7 +241,7 @@ def _read_epw_hourly(
         "wind_speed": np.asarray(ws_list, dtype=np.float64),
         "wind_dir": np.asarray(wd_list, dtype=np.float64),
         "opaque_sky": np.asarray(osc_list, dtype=np.float64),
-        "is_rain": np.asarray(rain_list, dtype=np.float64),
+        "liquid_precip": np.asarray(liq_list, dtype=np.float64),
     }
 
 
@@ -257,6 +255,26 @@ def _interpolate_hourly_to_timestep(
     wt_prev = 1.0 - wt_now
     interp = prev[:, None] * wt_prev[None, :] + hourly[:, None] * wt_now[None, :]
     return interp.reshape(-1)
+
+
+def _wet_bulb(dry_bulb: Any, hum_rat: Any, pb: Any) -> Any:
+    """Psychrometrics.cc::PsyTwbFnTdbWPb (ASHRAE relation, ice form below 0 C), by bisection."""
+    lo = dry_bulb - 40.0
+    hi = dry_bulb.copy()
+    for _ in range(26):
+        mid = 0.5 * (lo + hi)
+        ps = psy_psat_fn_temp(mid, np)
+        ws = 0.62198 * ps / (pb - ps)
+        w_mid = np.where(
+            mid >= 0.0,
+            ((2501.0 - 2.326 * mid) * ws - 1.006 * (dry_bulb - mid))
+            / (2501.0 + 1.86 * dry_bulb - 4.186 * mid),
+            ((2830.0 - 0.24 * mid) * ws - 1.006 * (dry_bulb - mid))
+            / (2830.0 + 1.86 * dry_bulb - 2.1 * mid),
+        )
+        hi = np.where(w_mid > hum_rat, mid, hi)
+        lo = np.where(w_mid > hum_rat, lo, mid)
+    return np.minimum(0.5 * (lo + hi), dry_bulb)
 
 
 def load_epw_weather(epw_path: Path, steps_per_hour: int = 12) -> WeatherSeries:
@@ -296,17 +314,10 @@ def load_epw_weather(epw_path: Path, steps_per_hour: int = 12) -> WeatherSeries:
     )
     rel_hum = rel_hum_pct / 100.0
     hum_rat = psy_w_fn_tdb_rh_pb(dry_bulb, rel_hum, baro_press, np)
-    # Stull (2011) wet-bulb temperature approximation (within ~0.15 K)
-    rh_c = np.clip(rel_hum_pct, 1.0, 100.0)
-    wet_bulb = (
-        dry_bulb * np.arctan(0.151977 * np.sqrt(rh_c + 8.313659))
-        + np.arctan(dry_bulb + rh_c)
-        - np.arctan(rh_c - 1.676331)
-        + 0.00391838 * np.power(rh_c, 1.5) * np.arctan(0.023101 * rh_c)
-        - 4.686035
-    )
-    wet_bulb = np.minimum(wet_bulb, dry_bulb)
-    is_rain = np.repeat(hourly["is_rain"], steps_per_hour)
+    wet_bulb = _wet_bulb(dry_bulb, hum_rat, baro_press)
+    is_rain = (
+        _interpolate_hourly_to_timestep(hourly["liquid_precip"], wt_now) >= 0.8 - 1.0e-9
+    ).astype(np.float64)
 
     day_steps = 24 * steps_per_hour
     return WeatherSeries(

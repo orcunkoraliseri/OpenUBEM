@@ -368,3 +368,181 @@ def compute_exterior_shading(
         rust_fn,
         bucket="B3",
     )
+
+
+def _polygon_vector_area(verts: np.ndarray) -> np.ndarray:
+    return 0.5 * np.sum(np.cross(verts, np.roll(verts, -1, axis=0)), axis=0)
+
+
+def triangulate_planar_polygon(verts: np.ndarray) -> list[np.ndarray]:
+    """Ear-clip a simple planar polygon ``[V, 3]`` into triangles, concave ones included."""
+    verts = np.asarray(verts, dtype=np.float64)
+    if len(verts) < 3:
+        return []
+    normal = _polygon_vector_area(verts)
+    length = float(np.linalg.norm(normal))
+    if length < 1.0e-12:
+        return []
+    normal = normal / length
+
+    def turn(a: int, b: int, c: int) -> float:
+        return float(np.dot(np.cross(verts[b] - verts[a], verts[c] - verts[b]), normal))
+
+    def inside(p: int, a: int, b: int, c: int) -> bool:
+        return all(
+            np.dot(np.cross(verts[j] - verts[i], verts[p] - verts[i]), normal) > -1.0e-9
+            for i, j in ((a, b), (b, c), (c, a))
+        )
+
+    idx = list(range(len(verts)))
+    tris: list[np.ndarray] = []
+    while len(idx) > 3:
+        n = len(idx)
+        for k in range(n):
+            a, b, c = idx[k - 1], idx[k], idx[(k + 1) % n]
+            if turn(a, b, c) <= 1.0e-12:
+                continue
+            if any(
+                inside(p, a, b, c)
+                for p in idx
+                if min(np.linalg.norm(verts[p] - verts[q]) for q in (a, b, c)) > 1.0e-6
+            ):
+                continue
+            tris.append(verts[[a, b, c]])
+            del idx[k]
+            break
+        else:
+            flat = min(range(n), key=lambda k: abs(turn(idx[k - 1], idx[k], idx[(k + 1) % n])))
+            del idx[flat]
+    tris.append(verts[idx])
+    return [t for t in tris if np.linalg.norm(np.cross(t[1] - t[0], t[2] - t[0])) > 1.0e-9]
+
+
+def _receiver_patches(verts: np.ndarray) -> list[tuple[np.ndarray, float]]:
+    """Split a receiving polygon into convex quads with their areas, for point sampling."""
+    if len(verts) == 4:
+        normal = _polygon_vector_area(verts)
+        edges = np.roll(verts, -1, axis=0) - verts
+        if np.all(np.cross(edges, np.roll(edges, -1, axis=0)) @ normal > 0.0):
+            return [(verts, float(np.linalg.norm(normal)))]
+    patches = []
+    for a, b, c in triangulate_planar_polygon(verts):
+        cen = (a + b + c) / 3.0
+        area = 0.5 * float(np.linalg.norm(np.cross(b - a, c - a))) / 3.0
+        for p, q, r in ((a, b, c), (b, c, a), (c, a, b)):
+            patches.append((np.stack([p, 0.5 * (p + q), cen, 0.5 * (r + p)]), area))
+    return patches
+
+
+def _sky_grid() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """EnergyPlus sky diffuse grid: 24 x 6 dome directions, their weights, 24 horizon directions."""
+    azim = np.radians(np.arange(24) * 15.0)
+    alt = np.radians(7.5 + 15.0 * np.arange(6))
+    az, al = (g.ravel() for g in np.meshgrid(azim, alt, indexing="ij"))
+    dome = np.stack([np.cos(al) * np.sin(az), np.cos(al) * np.cos(az), np.sin(al)], axis=1)
+    horizon = np.stack([np.sin(azim), np.cos(azim), np.zeros(24)], axis=1)
+    return dome, np.cos(al), horizon
+
+
+def compute_building_shadows(
+    receiver_verts: Sequence[np.ndarray],
+    receiver_normals: np.ndarray,
+    receiver_exposed: np.ndarray,
+    shade_verts: Sequence[np.ndarray],
+    solcos_hourly: np.ndarray,
+    *,
+    building_verts: Sequence[np.ndarray] = (),
+    building_normals: Sequence[np.ndarray] = (),
+    periodic_days: int = 20,
+    n_grid: int = 3,
+    device: str = "auto",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sunlit fraction ``[8760, S]`` and sky dome and horizon ratios ``[S]``, as EnergyPlus defines them.
+
+    Shading surfaces cast from both sides. The building's own surfaces cast only
+    into the hemisphere their normal faces (InputOutput Reference, Shading:Zone:
+    Detailed), so an upward roof casts no shadow. Ray origins sit 2 mm in front
+    of the receiving surface, so a surface cannot shade itself or a coplanar one.
+    """
+    n_surf = len(receiver_verts)
+    sunlit = np.ones((8760, n_surf), dtype=np.float32)
+    dome_ratio = np.ones(n_surf, dtype=np.float64)
+    horizon_ratio = np.ones(n_surf, dtype=np.float64)
+    sheds = [t for poly in shade_verts for t in triangulate_planar_polygon(poly)]
+    own_tris: list[np.ndarray] = []
+    own_normals: list[np.ndarray] = []
+    for poly, normal in zip(building_verts, building_normals):
+        for tri in triangulate_planar_polygon(poly):
+            own_tris.append(tri)
+            own_normals.append(np.asarray(normal, dtype=np.float64))
+
+    patches: list[np.ndarray] = []
+    owner: list[int] = []
+    weight: list[float] = []
+    for s in range(n_surf):
+        if not receiver_exposed[s] or len(receiver_verts[s]) < 3:
+            continue
+        parts = _receiver_patches(np.asarray(receiver_verts[s], dtype=np.float64))
+        total = sum(a for _, a in parts)
+        for poly, area in parts:
+            patches.append(poly)
+            owner.append(s)
+            weight.append(area / total)
+    if not (sheds or own_tris) or not patches:
+        return sunlit, dome_ratio, horizon_ratio
+
+    own = np.asarray(owner)
+    wgt = np.asarray(weight, dtype=np.float32)
+    normals = np.asarray(receiver_normals, dtype=np.float64)[own]
+    casts_along = np.asarray(own_normals, dtype=np.float64).reshape(-1, 3)
+    unique_normals, normal_of = np.unique(np.round(casts_along, 6), axis=0, return_inverse=True)
+    normal_of = normal_of.ravel()
+
+    def shade(rays: np.ndarray) -> np.ndarray:
+        """Sunlit fraction ``[len(rays), S]``; rays sharing one set of casters run together."""
+        out = np.ones((len(rays), n_surf), dtype=np.float32)
+        up = np.flatnonzero(rays[:, 2] > 0.01)
+        facing = rays[up] @ unique_normals.T < -1.0e-9
+        sets, set_of = np.unique(facing, axis=0, return_inverse=True)
+        for g, members in enumerate(sets):
+            rows = up[set_of.ravel() == g]
+            casters = sheds + [own_tris[i] for i in np.flatnonzero(members[normal_of])]
+            lit = np.flatnonzero((normals @ rays[rows].T > 0.0).any(axis=1))
+            if not casters or not lit.size:
+                continue
+            table = np.zeros((8760, 3), dtype=np.float64)
+            table[: len(rows)] = rays[rows]
+            frac, _ = compute_exterior_shading(
+                [patches[i] for i in lit], normals[lit], np.ones(lit.size, dtype=bool), casters,
+                table, periodic_days=1, n_grid=n_grid, n_sky_rays=1, device=device,
+            )
+            targets, first = np.unique(own[lit], return_index=True)
+            share = wgt[lit]
+            hidden = np.add.reduceat((1.0 - frac[: len(rows)]) * share, first, axis=1)
+            out[np.ix_(rows, targets)] = np.clip(1.0 - hidden, 0.0, 1.0)
+        return out
+
+    days = max(1, periodic_days)
+    by_day = np.array(solcos_hourly, dtype=np.float64).reshape(365, 24, 3)
+    if days > 1:
+        mean = np.stack([by_day[d0 : d0 + days].mean(axis=0) for d0 in range(0, 365, days)])
+        by_day = mean / np.maximum(np.linalg.norm(mean, axis=2, keepdims=True), 1.0e-12)
+    periods = shade(by_day.reshape(-1, 3)).reshape(-1, 24, n_surf)
+    sunlit = periods[np.minimum(np.arange(365) // days, len(periods) - 1)].reshape(8760, n_surf)
+
+    dome, cos_alt, horizon = _sky_grid()
+    raised = horizon.copy()
+    raised[:, 2] = 0.0101
+    raised /= np.linalg.norm(raised, axis=1, keepdims=True)
+    seen = shade(np.concatenate([dome, raised])).astype(np.float64)
+
+    facing_sky = np.asarray(receiver_normals, dtype=np.float64)
+    for out, dirs, w, rows in (
+        (dome_ratio, dome, cos_alt, seen[: len(dome)]),
+        (horizon_ratio, horizon, np.ones(len(horizon)), seen[len(dome) :]),
+    ):
+        incident = np.maximum(0.0, dirs @ facing_sky.T) * w[:, None]
+        denom = incident.sum(axis=0)
+        ratio = np.where(denom > 1.0e-9, (incident * rows).sum(axis=0) / np.maximum(denom, 1.0e-9), 1.0)
+        out[own] = np.clip(ratio[own], 0.0, 1.0)
+    return sunlit, dome_ratio, horizon_ratio

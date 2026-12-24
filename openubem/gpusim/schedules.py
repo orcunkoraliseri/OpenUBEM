@@ -17,7 +17,8 @@ def resolve_schedule_path(
 
     Args:
         raw_path: Path string from the IDF (Windows path or bare filename).
-        search_dirs: Optional ordered list of directories to search for basenames.
+        search_dirs: Optional ordered list of directories to search, first for a
+            relative path (leading ``..`` ignored), then for the basename.
 
     Returns:
         Existing ``Path`` to the schedule CSV file.
@@ -38,7 +39,17 @@ def resolve_schedule_path(
         if candidate.is_file():
             return candidate
 
-    basename = PureWindowsPath(raw_path).name
+    pure = PureWindowsPath(raw_path)
+    if not pure.anchor:
+        tail = list(pure.parts)
+        while tail and tail[0] == "..":
+            tail.pop(0)
+        for directory in search_dirs or []:
+            candidate = directory.joinpath(*tail)
+            if candidate.is_file():
+                return candidate
+
+    basename = pure.name
     for directory in search_dirs or []:
         candidate = directory / basename
         if candidate.is_file():

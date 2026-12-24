@@ -8,7 +8,15 @@ import time
 
 import numpy as np
 
-from openubem.gpusim.general_model import GeneralBatch
+from openubem.gpusim.general_model import (
+    SYS_OUT_STRIDE,
+    GeneralBatch,
+    check_weather_steps,
+    coil_outputs,
+    needs_sizing,
+    size_zone_systems,
+    sizing_batch,
+)
 from openubem.gpusim.weather import WeatherSeries
 
 _KERNEL_DIR = Path(__file__).resolve().parent / "kernel"
@@ -139,6 +147,7 @@ __global__ void gen_warmup_day_kernel(
     const float *zone_floor_area_sw,
     const float *zone_floor_alpha_eff,
     const float *zone_total_eps_area,
+    const float *zone_skin,
     const int *surf_class,
     const int *surf_boundary,
     const int *surf_partner_idx,
@@ -173,6 +182,7 @@ __global__ void gen_warmup_day_kernel(
     const float *surf_a_norm,
     const float *surf_tau_diff,
     const float *surf_abs_diff,
+    const float *surf_win_curve,
     const int *surf_n_modes,
     const float *surf_ctf_out0,
     const float *surf_ctf_cross0,
@@ -190,6 +200,7 @@ __global__ void gen_warmup_day_kernel(
     const float *surf_m_ci,
     const float *script_f_sigma,
     const float *surf_dif_sky_shdg,
+    const float *surf_dif_hor_shdg,
     const unsigned char *surf_sunlit_u8,
     const float *w_t_db,
     const float *w_hum_rat,
@@ -237,7 +248,10 @@ __global__ void gen_warmup_day_kernel(
     int *wu_days,
     float *wu_max_t_prev,
     float *wu_min_t_prev,
-    float *wu_max_h_prev
+    float *wu_max_h_prev,
+    int has_sys,
+    const float *zone_sys,
+    float *zone_sys_out
 ) {
     int b = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (b >= B || !wu_still[b]) return;
@@ -255,7 +269,7 @@ __global__ void gen_warmup_day_kernel(
             zone_has_hvac, zone_has_cooling, zone_max_heat_sup_t, zone_min_cool_sup_t,
             zone_heat_sp_hr, zone_cool_sp_hr, zone_gain_conv_hr, zone_gain_rad_hr,
             zone_vent_flow_hr, zone_total_op_aa, zone_floor_area_sw, zone_floor_alpha_eff,
-            zone_total_eps_area,
+            zone_total_eps_area, zone_skin,
             surf_class, surf_boundary, surf_partner_idx, surf_area, surf_tilt_deg,
             surf_cos_tilt, surf_sin_tilt, surf_azimuth_deg, surf_nx, surf_ny, surf_nz,
             surf_centroid_z, surf_height, surf_roughness_mult, surf_sun_exposed,
@@ -263,10 +277,10 @@ __global__ void gen_warmup_day_kernel(
             surf_eps_out, surf_vf_ground, surf_vf_sky, surf_vf_sky_ir, surf_vf_ground_ir,
             surf_air_sky_split, surf_osc_c_const, surf_osc_t_const, surf_osc_c_out,
             surf_osc_c_zone, surf_scon, surf_t_norm, surf_a_norm, surf_tau_diff,
-            surf_abs_diff, surf_n_modes, surf_ctf_out0, surf_ctf_cross0, surf_ctf_in0,
+            surf_abs_diff, surf_win_curve, surf_n_modes, surf_ctf_out0, surf_ctf_cross0, surf_ctf_in0,
             surf_lag_oo, surf_lag_oi, surf_lag_io, surf_lag_ii, surf_m_decay, surf_m_gno,
             surf_m_gni, surf_m_goo, surf_m_goi, surf_m_co, surf_m_ci,
-            script_f_sigma, surf_dif_sky_shdg, surf_sunlit_u8,
+            script_f_sigma, surf_dif_sky_shdg, surf_dif_hor_shdg, surf_sunlit_u8,
             w_t_db, w_hum_rat, w_pb, w_t_sky, w_ws, w_wd, w_wb, w_rain, w_dni, w_dhi,
             w_sx, w_sy, w_sz, w_f1, w_f2,
             t_surf_in, t_surf_out, t_surf_in_prev, t_surf_out_prev, t_surf_in_old,
@@ -274,7 +288,8 @@ __global__ void gen_warmup_day_kernel(
             q_sol_out, q_sw_in, q_sol_win, modal_z,
             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
             hourly_heating_j, hourly_cooling_j, zone_annual_kwh, zone_annual_cool_kwh,
-            zone_temp_rec, &max_t, &min_t, &max_h
+            zone_temp_rec, &max_t, &min_t, &max_h,
+            has_sys, zone_sys, zone_sys_out
         );
     }
 
@@ -325,6 +340,7 @@ __global__ void gen_run_chunk_kernel(
     const float *zone_floor_area_sw,
     const float *zone_floor_alpha_eff,
     const float *zone_total_eps_area,
+    const float *zone_skin,
     const int *surf_class,
     const int *surf_boundary,
     const int *surf_partner_idx,
@@ -359,6 +375,7 @@ __global__ void gen_run_chunk_kernel(
     const float *surf_a_norm,
     const float *surf_tau_diff,
     const float *surf_abs_diff,
+    const float *surf_win_curve,
     const int *surf_n_modes,
     const float *surf_ctf_out0,
     const float *surf_ctf_cross0,
@@ -376,6 +393,7 @@ __global__ void gen_run_chunk_kernel(
     const float *surf_m_ci,
     const float *script_f_sigma,
     const float *surf_dif_sky_shdg,
+    const float *surf_dif_hor_shdg,
     const unsigned char *surf_sunlit_u8,
     const float *w_t_db,
     const float *w_hum_rat,
@@ -418,7 +436,10 @@ __global__ void gen_run_chunk_kernel(
     float *hourly_cooling_j,
     float *zone_annual_kwh,
     float *zone_annual_cool_kwh,
-    float *zone_temp_rec
+    float *zone_temp_rec,
+    int has_sys,
+    const float *zone_sys,
+    float *zone_sys_out
 ) {
     int b = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (b >= B) return;
@@ -432,7 +453,7 @@ __global__ void gen_run_chunk_kernel(
             zone_has_hvac, zone_has_cooling, zone_max_heat_sup_t, zone_min_cool_sup_t,
             zone_heat_sp_hr, zone_cool_sp_hr, zone_gain_conv_hr, zone_gain_rad_hr,
             zone_vent_flow_hr, zone_total_op_aa, zone_floor_area_sw, zone_floor_alpha_eff,
-            zone_total_eps_area,
+            zone_total_eps_area, zone_skin,
             surf_class, surf_boundary, surf_partner_idx, surf_area, surf_tilt_deg,
             surf_cos_tilt, surf_sin_tilt, surf_azimuth_deg, surf_nx, surf_ny, surf_nz,
             surf_centroid_z, surf_height, surf_roughness_mult, surf_sun_exposed,
@@ -440,10 +461,10 @@ __global__ void gen_run_chunk_kernel(
             surf_eps_out, surf_vf_ground, surf_vf_sky, surf_vf_sky_ir, surf_vf_ground_ir,
             surf_air_sky_split, surf_osc_c_const, surf_osc_t_const, surf_osc_c_out,
             surf_osc_c_zone, surf_scon, surf_t_norm, surf_a_norm, surf_tau_diff,
-            surf_abs_diff, surf_n_modes, surf_ctf_out0, surf_ctf_cross0, surf_ctf_in0,
+            surf_abs_diff, surf_win_curve, surf_n_modes, surf_ctf_out0, surf_ctf_cross0, surf_ctf_in0,
             surf_lag_oo, surf_lag_oi, surf_lag_io, surf_lag_ii, surf_m_decay, surf_m_gno,
             surf_m_gni, surf_m_goo, surf_m_goi, surf_m_co, surf_m_ci,
-            script_f_sigma, surf_dif_sky_shdg, surf_sunlit_u8,
+            script_f_sigma, surf_dif_sky_shdg, surf_dif_hor_shdg, surf_sunlit_u8,
             w_t_db, w_hum_rat, w_pb, w_t_sky, w_ws, w_wd, w_wb, w_rain, w_dni, w_dhi,
             w_sx, w_sy, w_sz, w_f1, w_f2,
             t_surf_in, t_surf_out, t_surf_in_prev, t_surf_out_prev, t_surf_in_old,
@@ -451,211 +472,62 @@ __global__ void gen_run_chunk_kernel(
             q_sol_out, q_sw_in, q_sol_win, modal_z,
             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
             hourly_heating_j, hourly_cooling_j, zone_annual_kwh, zone_annual_cool_kwh,
-            zone_temp_rec, &d1, &d2, &d3
+            zone_temp_rec, &d1, &d2, &d3,
+            has_sys, zone_sys, zone_sys_out
         );
     }
 }
 
-__global__ void gen_warmup_zone_day_kernel(
-    int Z,
+#define GEN_ZONE_PHASE(phase, it) \
+    for (int z = z_mine; z < z_end; z += n_thr) gen_step_zone( \
+        z, step, (phase), (it), is_warmup, begin_env, sph, n_weather_steps, has_shading, record_zone_temp, \
+        site_idx, terrain_idx, site_ground_temp, h_conv_min, \
+        zone_bldg_idx, zone_surf_offset, zone_sf_offset, zone_volume, zone_centroid_z, \
+        zone_has_hvac, zone_has_cooling, zone_max_heat_sup_t, zone_min_cool_sup_t, \
+        zone_heat_sp_hr, zone_cool_sp_hr, zone_gain_conv_hr, zone_gain_rad_hr, \
+        zone_vent_flow_hr, zone_total_op_aa, zone_floor_area_sw, zone_floor_alpha_eff, \
+        zone_total_eps_area, zone_skin, \
+        surf_class, surf_boundary, surf_partner_idx, surf_area, surf_tilt_deg, \
+        surf_cos_tilt, surf_sin_tilt, surf_azimuth_deg, surf_nx, surf_ny, surf_nz, \
+        surf_centroid_z, surf_height, surf_roughness_mult, surf_sun_exposed, \
+        surf_wind_exposed, surf_solar_abs_out, surf_solar_abs_in, surf_eps_in, \
+        surf_eps_out, surf_vf_ground, surf_vf_sky, surf_vf_sky_ir, surf_vf_ground_ir, \
+        surf_air_sky_split, surf_osc_c_const, surf_osc_t_const, surf_osc_c_out, \
+        surf_osc_c_zone, surf_scon, surf_t_norm, surf_a_norm, surf_tau_diff, \
+        surf_abs_diff, surf_win_curve, surf_n_modes, surf_ctf_out0, surf_ctf_cross0, surf_ctf_in0, \
+        surf_lag_oo, surf_lag_oi, surf_lag_io, surf_lag_ii, surf_m_decay, surf_m_gno, \
+        surf_m_gni, surf_m_goo, surf_m_goi, surf_m_co, surf_m_ci, \
+        script_f_sigma, surf_dif_sky_shdg, surf_dif_hor_shdg, surf_sunlit_u8, \
+        w_t_db, w_hum_rat, w_pb, w_t_sky, w_ws, w_wd, w_wb, w_rain, w_dni, w_dhi, \
+        w_sx, w_sy, w_sz, w_f1, w_f2, \
+        t_surf_in, t_surf_out, t_surf_in_prev, t_surf_out_prev, t_surf_in_old, \
+        theta1_win, theta2_win, h_conv_in, ctf_const_in, ctf_const_out, \
+        q_sol_out, q_sw_in, q_sol_win, modal_z, \
+        t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last, \
+        zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec, \
+        zone_step_a, zone_step_b, &zone_del_t, \
+        has_sys, zone_sys, zone_sys_out \
+    )
+
+__global__ void gen_zone_block_kernel(
+    int is_warmup,
     int day,
-    int steps_per_day,
-    int sph,
-    int has_shading,
-    const int *site_idx,
-    const int *terrain_idx,
-    const float *site_ground_temp,
-    const int *warmup_min_days,
-    const int *warmup_max_days,
-    const float *loads_conv_tol,
-    const float *temp_conv_tol,
-    const float *h_conv_min,
-    const int *zone_bldg_idx,
-    const int *zone_surf_offset,
-    const int *zone_sf_offset,
-    const float *zone_volume,
-    const float *zone_centroid_z,
-    const int *zone_has_hvac,
-    const int *zone_has_cooling,
-    const float *zone_max_heat_sup_t,
-    const float *zone_min_cool_sup_t,
-    const float *zone_heat_sp_hr,
-    const float *zone_cool_sp_hr,
-    const float *zone_gain_conv_hr,
-    const float *zone_gain_rad_hr,
-    const float *zone_vent_flow_hr,
-    const float *zone_total_op_aa,
-    const float *zone_floor_area_sw,
-    const float *zone_floor_alpha_eff,
-    const float *zone_total_eps_area,
-    const int *surf_class,
-    const int *surf_boundary,
-    const int *surf_partner_idx,
-    const float *surf_area,
-    const float *surf_tilt_deg,
-    const float *surf_cos_tilt,
-    const float *surf_sin_tilt,
-    const float *surf_azimuth_deg,
-    const float *surf_nx,
-    const float *surf_ny,
-    const float *surf_nz,
-    const float *surf_centroid_z,
-    const float *surf_height,
-    const float *surf_roughness_mult,
-    const int *surf_sun_exposed,
-    const int *surf_wind_exposed,
-    const float *surf_solar_abs_out,
-    const float *surf_solar_abs_in,
-    const float *surf_eps_in,
-    const float *surf_eps_out,
-    const float *surf_vf_ground,
-    const float *surf_vf_sky,
-    const float *surf_vf_sky_ir,
-    const float *surf_vf_ground_ir,
-    const float *surf_air_sky_split,
-    const float *surf_osc_c_const,
-    const float *surf_osc_t_const,
-    const float *surf_osc_c_out,
-    const float *surf_osc_c_zone,
-    const float *surf_scon,
-    const float *surf_t_norm,
-    const float *surf_a_norm,
-    const float *surf_tau_diff,
-    const float *surf_abs_diff,
-    const int *surf_n_modes,
-    const float *surf_ctf_out0,
-    const float *surf_ctf_cross0,
-    const float *surf_ctf_in0,
-    const float *surf_lag_oo,
-    const float *surf_lag_oi,
-    const float *surf_lag_io,
-    const float *surf_lag_ii,
-    const float *surf_m_decay,
-    const float *surf_m_gno,
-    const float *surf_m_gni,
-    const float *surf_m_goo,
-    const float *surf_m_goi,
-    const float *surf_m_co,
-    const float *surf_m_ci,
-    const float *script_f_sigma,
-    const float *surf_dif_sky_shdg,
-    const unsigned char *surf_sunlit_u8,
-    const float *w_t_db,
-    const float *w_hum_rat,
-    const float *w_pb,
-    const float *w_t_sky,
-    const float *w_ws,
-    const float *w_wd,
-    const float *w_wb,
-    const float *w_rain,
-    const float *w_dni,
-    const float *w_dhi,
-    const float *w_sx,
-    const float *w_sy,
-    const float *w_sz,
-    const float *w_f1,
-    const float *w_f2,
-    float *t_surf_in,
-    float *t_surf_out,
-    float *t_surf_in_prev,
-    float *t_surf_out_prev,
-    float *t_surf_in_old,
-    float *theta1_win,
-    float *theta2_win,
-    float *h_conv_in,
-    float *ctf_const_in,
-    float *ctf_const_out,
-    float *q_sol_out,
-    float *q_sw_in,
-    float *q_sol_win,
-    float *modal_z,
-    float *t_mat,
-    float *xmat,
-    float *dsxmat,
-    float *w_zone,
-    float *w_zone_avg,
-    float *w_prev,
-    float *dsw_prev,
-    int *num_sys_last,
-    float *zone_annual_kwh,
-    float *zone_annual_cool_kwh,
-    float *zone_temp_rec,
-    int *z_wu_still,
-    int *z_wu_days,
-    float *z_wu_max_t_prev,
-    float *z_wu_min_t_prev,
-    float *z_wu_max_h_prev
-) {
-    int z = (int)(blockIdx.x * blockDim.x + threadIdx.x);
-    if (z >= Z || !z_wu_still[z]) return;
-    int b = zone_bldg_idx[z];
-
-    float max_t = -9999.0f;
-    float min_t = 1000.0f;
-    float max_h = -9999.0f;
-    float dummy_hj = 0.0f;
-    float dummy_cj = 0.0f;
-
-    for (int step = 0; step < steps_per_day; ++step) {
-        int begin_env = (day == 1 && step == 0) ? 1 : 0;
-        gen_step_zone(
-            z, step, 1, begin_env, sph, steps_per_day, has_shading, 0,
-            site_idx, terrain_idx, site_ground_temp, h_conv_min,
-            zone_bldg_idx, zone_surf_offset, zone_sf_offset, zone_volume, zone_centroid_z,
-            zone_has_hvac, zone_has_cooling, zone_max_heat_sup_t, zone_min_cool_sup_t,
-            zone_heat_sp_hr, zone_cool_sp_hr, zone_gain_conv_hr, zone_gain_rad_hr,
-            zone_vent_flow_hr, zone_total_op_aa, zone_floor_area_sw, zone_floor_alpha_eff,
-            zone_total_eps_area,
-            surf_class, surf_boundary, surf_partner_idx, surf_area, surf_tilt_deg,
-            surf_cos_tilt, surf_sin_tilt, surf_azimuth_deg, surf_nx, surf_ny, surf_nz,
-            surf_centroid_z, surf_height, surf_roughness_mult, surf_sun_exposed,
-            surf_wind_exposed, surf_solar_abs_out, surf_solar_abs_in, surf_eps_in,
-            surf_eps_out, surf_vf_ground, surf_vf_sky, surf_vf_sky_ir, surf_vf_ground_ir,
-            surf_air_sky_split, surf_osc_c_const, surf_osc_t_const, surf_osc_c_out,
-            surf_osc_c_zone, surf_scon, surf_t_norm, surf_a_norm, surf_tau_diff,
-            surf_abs_diff, surf_n_modes, surf_ctf_out0, surf_ctf_cross0, surf_ctf_in0,
-            surf_lag_oo, surf_lag_oi, surf_lag_io, surf_lag_ii, surf_m_decay, surf_m_gno,
-            surf_m_gni, surf_m_goo, surf_m_goi, surf_m_co, surf_m_ci,
-            script_f_sigma, surf_dif_sky_shdg, surf_sunlit_u8,
-            w_t_db, w_hum_rat, w_pb, w_t_sky, w_ws, w_wd, w_wb, w_rain, w_dni, w_dhi,
-            w_sx, w_sy, w_sz, w_f1, w_f2,
-            t_surf_in, t_surf_out, t_surf_in_prev, t_surf_out_prev, t_surf_in_old,
-            theta1_win, theta2_win, h_conv_in, ctf_const_in, ctf_const_out,
-            q_sol_out, q_sw_in, q_sol_win, modal_z,
-            t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
-            zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec,
-            &dummy_hj, &dummy_cj, &max_t, &min_t, &max_h
-        );
-    }
-
-    int pass_max = (GPUSIM_FABS(z_wu_max_t_prev[z] - max_t) <= temp_conv_tol[b]);
-    int pass_min = (GPUSIM_FABS(z_wu_min_t_prev[z] - min_t) <= temp_conv_tol[b]);
-    float eff_h = GPUSIM_FABS(GPUSIM_FMAX(max_h, GEN_WARMUP_MIN_LOAD));
-    float eff_hp = GPUSIM_FABS(GPUSIM_FMAX(z_wu_max_h_prev[z], GEN_WARMUP_MIN_LOAD));
-    int pass_h = (max_h > 1.0e-4f) ? (GPUSIM_FABS((eff_h - eff_hp) / eff_h) <= loads_conv_tol[b]) : 1;
-
-    if ((pass_max && pass_min && pass_h && day >= warmup_min_days[b]) || (day >= warmup_max_days[b])) {
-        z_wu_days[z] = day;
-        z_wu_still[z] = 0;
-    } else {
-        z_wu_max_t_prev[z] = max_t;
-        z_wu_min_t_prev[z] = min_t;
-        z_wu_max_h_prev[z] = max_h;
-    }
-}
-
-__global__ void gen_run_zone_chunk_kernel(
-    int Z,
     int step_start,
     int step_end,
     int sph,
-    int n_run_steps,
+    int n_weather_steps,
     int has_shading,
     int record_zone_temp,
     const int *site_idx,
     const int *terrain_idx,
     const float *site_ground_temp,
     const float *h_conv_min,
+    const int *warmup_min_days,
+    const int *warmup_max_days,
+    const float *loads_conv_tol,
+    const float *temp_conv_tol,
+    const int *blk_zone_offset,
+    const int *zone_offset,
     const int *zone_bldg_idx,
     const int *zone_surf_offset,
     const int *zone_sf_offset,
@@ -674,6 +546,7 @@ __global__ void gen_run_zone_chunk_kernel(
     const float *zone_floor_area_sw,
     const float *zone_floor_alpha_eff,
     const float *zone_total_eps_area,
+    const float *zone_skin,
     const int *surf_class,
     const int *surf_boundary,
     const int *surf_partner_idx,
@@ -708,6 +581,7 @@ __global__ void gen_run_zone_chunk_kernel(
     const float *surf_a_norm,
     const float *surf_tau_diff,
     const float *surf_abs_diff,
+    const float *surf_win_curve,
     const int *surf_n_modes,
     const float *surf_ctf_out0,
     const float *surf_ctf_cross0,
@@ -725,6 +599,7 @@ __global__ void gen_run_zone_chunk_kernel(
     const float *surf_m_ci,
     const float *script_f_sigma,
     const float *surf_dif_sky_shdg,
+    const float *surf_dif_hor_shdg,
     const unsigned char *surf_sunlit_u8,
     const float *w_t_db,
     const float *w_hum_rat,
@@ -767,60 +642,132 @@ __global__ void gen_run_zone_chunk_kernel(
     float *hourly_cooling_j,
     float *zone_annual_kwh,
     float *zone_annual_cool_kwh,
-    float *zone_temp_rec
+    float *zone_temp_rec,
+    int *wu_still,
+    int *wu_days,
+    float *wu_max_t_prev,
+    float *wu_min_t_prev,
+    float *wu_max_h_prev,
+    float *zone_step_a,
+    float *zone_step_b,
+    int has_sys,
+    const float *zone_sys,
+    float *zone_sys_out
 ) {
-    int z = (int)(blockIdx.x * blockDim.x + threadIdx.x);
-    if (z >= Z) return;
-    int b = zone_bldg_idx[z];
+    __shared__ int unconverged_at[256];
+    int t = (int)threadIdx.x;
+    int n_thr = (int)blockDim.x;
+    int z_first = blk_zone_offset[blockIdx.x];
+    int z_end = blk_zone_offset[blockIdx.x + 1];
+    int z_mine = z_first + t;
+    int has_zone = (z_mine < z_end);
+    int b = has_zone ? zone_bldg_idx[z_mine] : 0;
+    int slot = has_zone ? (b - zone_bldg_idx[z_first]) : 0;
+    int live = has_zone && (!is_warmup || wu_still[b]);
+    int leader = live && (z_mine == zone_offset[b]);
+    float zone_del_t = 0.0f;
+    float max_t = -9999.0f;
+    float min_t = 1000.0f;
+    float max_h = -9999.0f;
+    int tick = 0;
 
-    float d1 = 0.0f, d2 = 0.0f, d3 = 0.0f;
-    int cur_hr = step_start / sph;
-    float hr_acc = 0.0f;
-    float hr_cool_acc = 0.0f;
-    for (int step = step_start; step < step_end; ++step) {
-        int hr = step / sph;
-        if (hr != cur_hr) {
-            if (hr_acc > 0.0f) atomicAdd(&hourly_heating_j[b * 8760 + cur_hr], hr_acc);
-            if (hr_cool_acc > 0.0f) atomicAdd(&hourly_cooling_j[b * 8760 + cur_hr], hr_cool_acc);
-            cur_hr = hr;
-            hr_acc = 0.0f;
-            hr_cool_acc = 0.0f;
+    unconverged_at[t] = 0;
+    if (__syncthreads_or(live)) {
+        for (int step = step_start; step < step_end; ++step) {
+            int begin_env = (is_warmup && day == 1 && step == 0) ? 1 : 0;
+            if (live) {
+                GEN_ZONE_PHASE(GEN_ZONE_BEGIN, 0);
+            }
+            int busy = live;
+            for (int it = 0; it < GEN_MAX_ITERS; ++it) {
+                if (busy) {
+                    GEN_ZONE_PHASE(GEN_ZONE_SAVE, it);
+                }
+                __syncthreads();
+                ++tick;
+                if (busy) {
+                    for (int z = z_mine; z < z_end; z += n_thr) {
+                        gen_step_zone(
+                            z, step, GEN_ZONE_SWEEP, it, is_warmup, begin_env, sph, n_weather_steps, has_shading, record_zone_temp,
+                            site_idx, terrain_idx, site_ground_temp, h_conv_min,
+                            zone_bldg_idx, zone_surf_offset, zone_sf_offset, zone_volume, zone_centroid_z,
+                            zone_has_hvac, zone_has_cooling, zone_max_heat_sup_t, zone_min_cool_sup_t,
+                            zone_heat_sp_hr, zone_cool_sp_hr, zone_gain_conv_hr, zone_gain_rad_hr,
+                            zone_vent_flow_hr, zone_total_op_aa, zone_floor_area_sw, zone_floor_alpha_eff,
+                            zone_total_eps_area, zone_skin,
+                            surf_class, surf_boundary, surf_partner_idx, surf_area, surf_tilt_deg,
+                            surf_cos_tilt, surf_sin_tilt, surf_azimuth_deg, surf_nx, surf_ny, surf_nz,
+                            surf_centroid_z, surf_height, surf_roughness_mult, surf_sun_exposed,
+                            surf_wind_exposed, surf_solar_abs_out, surf_solar_abs_in, surf_eps_in,
+                            surf_eps_out, surf_vf_ground, surf_vf_sky, surf_vf_sky_ir, surf_vf_ground_ir,
+                            surf_air_sky_split, surf_osc_c_const, surf_osc_t_const, surf_osc_c_out,
+                            surf_osc_c_zone, surf_scon, surf_t_norm, surf_a_norm, surf_tau_diff,
+                            surf_abs_diff, surf_win_curve, surf_n_modes, surf_ctf_out0, surf_ctf_cross0, surf_ctf_in0,
+                            surf_lag_oo, surf_lag_oi, surf_lag_io, surf_lag_ii, surf_m_decay, surf_m_gno,
+                            surf_m_gni, surf_m_goo, surf_m_goi, surf_m_co, surf_m_ci,
+                            script_f_sigma, surf_dif_sky_shdg, surf_dif_hor_shdg, surf_sunlit_u8,
+                            w_t_db, w_hum_rat, w_pb, w_t_sky, w_ws, w_wd, w_wb, w_rain, w_dni, w_dhi,
+                            w_sx, w_sy, w_sz, w_f1, w_f2,
+                            t_surf_in, t_surf_out, t_surf_in_prev, t_surf_out_prev, t_surf_in_old,
+                            theta1_win, theta2_win, h_conv_in, ctf_const_in, ctf_const_out,
+                            q_sol_out, q_sw_in, q_sol_win, modal_z,
+                            t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
+                            zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec,
+                            zone_step_a, zone_step_b, &zone_del_t,
+                            has_sys, zone_sys, zone_sys_out
+                        );
+                        if (zone_del_t > GEN_MAX_DEL_T) unconverged_at[slot] = tick;
+                    }
+                }
+                __syncthreads();
+                busy = busy && (unconverged_at[slot] == tick);
+                if (!__syncthreads_or(busy)) break;
+            }
+            if (live) {
+                GEN_ZONE_PHASE(GEN_ZONE_END, 0);
+            }
+            __syncthreads();
+            if (leader) {
+                int z0 = zone_offset[b];
+                int z1 = zone_offset[b + 1];
+                if (is_warmup) {
+                    float bldg_sen_w = 0.0f;
+                    for (int z = z0; z < z1; ++z) {
+                        float ztav = zone_step_a[z];
+                        if (ztav > max_t) max_t = ztav;
+                        if (ztav < min_t) min_t = ztav;
+                        bldg_sen_w += zone_step_b[z];
+                    }
+                    if (bldg_sen_w > max_h) max_h = bldg_sen_w;
+                } else {
+                    float bldg_heat_j = 0.0f;
+                    float bldg_cool_j = 0.0f;
+                    for (int z = z0; z < z1; ++z) {
+                        bldg_heat_j += zone_step_a[z];
+                        bldg_cool_j += zone_step_b[z];
+                    }
+                    hourly_heating_j[b * 8760 + step / sph] += bldg_heat_j;
+                    hourly_cooling_j[b * 8760 + step / sph] += bldg_cool_j;
+                }
+            }
         }
-        float step_hj = 0.0f;
-        float step_cj = 0.0f;
-        gen_step_zone(
-            z, step, 0, 0, sph, n_run_steps, has_shading, record_zone_temp,
-            site_idx, terrain_idx, site_ground_temp, h_conv_min,
-            zone_bldg_idx, zone_surf_offset, zone_sf_offset, zone_volume, zone_centroid_z,
-            zone_has_hvac, zone_has_cooling, zone_max_heat_sup_t, zone_min_cool_sup_t,
-            zone_heat_sp_hr, zone_cool_sp_hr, zone_gain_conv_hr, zone_gain_rad_hr,
-            zone_vent_flow_hr, zone_total_op_aa, zone_floor_area_sw, zone_floor_alpha_eff,
-            zone_total_eps_area,
-            surf_class, surf_boundary, surf_partner_idx, surf_area, surf_tilt_deg,
-            surf_cos_tilt, surf_sin_tilt, surf_azimuth_deg, surf_nx, surf_ny, surf_nz,
-            surf_centroid_z, surf_height, surf_roughness_mult, surf_sun_exposed,
-            surf_wind_exposed, surf_solar_abs_out, surf_solar_abs_in, surf_eps_in,
-            surf_eps_out, surf_vf_ground, surf_vf_sky, surf_vf_sky_ir, surf_vf_ground_ir,
-            surf_air_sky_split, surf_osc_c_const, surf_osc_t_const, surf_osc_c_out,
-            surf_osc_c_zone, surf_scon, surf_t_norm, surf_a_norm, surf_tau_diff,
-            surf_abs_diff, surf_n_modes, surf_ctf_out0, surf_ctf_cross0, surf_ctf_in0,
-            surf_lag_oo, surf_lag_oi, surf_lag_io, surf_lag_ii, surf_m_decay, surf_m_gno,
-            surf_m_gni, surf_m_goo, surf_m_goi, surf_m_co, surf_m_ci,
-            script_f_sigma, surf_dif_sky_shdg, surf_sunlit_u8,
-            w_t_db, w_hum_rat, w_pb, w_t_sky, w_ws, w_wd, w_wb, w_rain, w_dni, w_dhi,
-            w_sx, w_sy, w_sz, w_f1, w_f2,
-            t_surf_in, t_surf_out, t_surf_in_prev, t_surf_out_prev, t_surf_in_old,
-            theta1_win, theta2_win, h_conv_in, ctf_const_in, ctf_const_out,
-            q_sol_out, q_sw_in, q_sol_win, modal_z,
-            t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
-            zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec,
-            &step_hj, &step_cj, &d1, &d2, &d3
-        );
-        hr_acc += step_hj;
-        hr_cool_acc += step_cj;
+        if (is_warmup && leader) {
+            int pass_max = (GPUSIM_FABS(wu_max_t_prev[b] - max_t) <= temp_conv_tol[b]);
+            int pass_min = (GPUSIM_FABS(wu_min_t_prev[b] - min_t) <= temp_conv_tol[b]);
+            float eff_h = GPUSIM_FABS(GPUSIM_FMAX(max_h, GEN_WARMUP_MIN_LOAD));
+            float eff_hp = GPUSIM_FABS(GPUSIM_FMAX(wu_max_h_prev[b], GEN_WARMUP_MIN_LOAD));
+            int pass_h = (max_h > 1.0e-4f) ? (GPUSIM_FABS((eff_h - eff_hp) / eff_h) <= loads_conv_tol[b]) : 1;
+
+            if ((pass_max && pass_min && pass_h && day >= warmup_min_days[b]) || (day >= warmup_max_days[b])) {
+                wu_days[b] = day;
+                wu_still[b] = 0;
+            } else {
+                wu_max_t_prev[b] = max_t;
+                wu_min_t_prev[b] = min_t;
+                wu_max_h_prev[b] = max_h;
+            }
+        }
     }
-    if (hr_acc > 0.0f) atomicAdd(&hourly_heating_j[b * 8760 + cur_hr], hr_acc);
-    if (hr_cool_acc > 0.0f) atomicAdd(&hourly_cooling_j[b * 8760 + cur_hr], hr_cool_acc);
 }
 
 } // extern "C"
@@ -839,8 +786,7 @@ def _compile_general_cuda_module():
         mod.get_function("gen_init_kernel"),
         mod.get_function("gen_warmup_day_kernel"),
         mod.get_function("gen_run_chunk_kernel"),
-        mod.get_function("gen_warmup_zone_day_kernel"),
-        mod.get_function("gen_run_zone_chunk_kernel"),
+        mod.get_function("gen_zone_block_kernel"),
     )
 
 
@@ -861,6 +807,14 @@ class GeneralSimResult:
     hourly_cooling_j: np.ndarray | None = None        # [B, 8760] float64
     annual_cooling_kwh: np.ndarray | None = None      # [B] float64
     zone_annual_cool_kwh: np.ndarray | None = None    # [Z] float64
+    hourly_coil_heating_j: np.ndarray | None = None   # [B, 8760] float64
+    hourly_coil_cooling_j: np.ndarray | None = None   # [B, 8760] float64, latent included
+    hourly_coil_latent_j: np.ndarray | None = None    # [B, 8760] float64
+    zone_coil_heating_kwh: np.ndarray | None = None   # [Z] float64
+    zone_coil_cooling_kwh: np.ndarray | None = None   # [Z] float64, latent included
+    zone_coil_latent_kwh: np.ndarray | None = None    # [Z] float64
+    zone_design_flow_m3_s: np.ndarray | None = None   # [Z] float64
+    zone_peak_flow_m3_s: np.ndarray | None = None     # [Z, 2] float64 heating, cooling
 
 
 def _pack_site_weather_gpu(sites: list[WeatherSeries]):
@@ -887,6 +841,24 @@ def _pack_site_weather_gpu(sites: list[WeatherSeries]):
     return run_w, wu_w
 
 
+def _zone_block_threads(block_size: int, max_zones: int) -> int:
+    """Threads per zone-kernel block; 256 fits one SM at any register count."""
+    return min(256, max(block_size, 128, (max_zones + 31) // 32 * 32))
+
+
+def _zone_block_offsets(zone_offset: np.ndarray, block_zones: int) -> np.ndarray:
+    """Cut zones into thread blocks without sharing a block-exceeding building."""
+    offsets = [0]
+    fill = 0
+    for z0, z1 in zip(zone_offset[:-1], zone_offset[1:]):
+        if fill and fill + (z1 - z0) > block_zones:
+            offsets.append(int(z0))
+            fill = 0
+        fill += z1 - z0
+    offsets.append(int(zone_offset[-1]))
+    return np.asarray(offsets, dtype=np.int32)
+
+
 def run_general_cuda(
     batch: GeneralBatch,
     site_weathers: list[WeatherSeries],
@@ -898,9 +870,22 @@ def run_general_cuda(
     zone_parallel: bool = False,
 ) -> GeneralSimResult:
     """Execute a ``GeneralBatch`` on CUDA via the flat-CSR multi-rung kernel."""
+    check_weather_steps(batch, site_weathers)
+    if needs_sizing(batch):
+        pre = run_general_cuda(
+            sizing_batch(batch),
+            site_weathers,
+            block_size=block_size,
+            run_chunk_days=run_chunk_days,
+            run_chunk_steps=run_chunk_steps,
+            record_zone_temp=False,
+            zone_parallel=zone_parallel,
+        )
+        batch = size_zone_systems(batch, pre.zone_peak_flow_m3_s)
+
     import cupy as cp
 
-    k_init, k_wu, k_run, k_wu_z, k_run_z = _compile_general_cuda_module()
+    k_init, k_wu, k_run, k_zone = _compile_general_cuda_module()
     b_size = batch.batch_size
     z_tot = batch.n_zones_total
     s_tot = batch.n_surfs_total
@@ -940,6 +925,7 @@ def run_general_cuda(
     g_zflra = cp.asarray(batch.zone_floor_area_sw)
     g_zflralp = cp.asarray(batch.zone_floor_alpha_eff)
     g_zotea = cp.asarray(batch.zone_total_eps_area)
+    g_zskin = cp.asarray(batch.zone_skin)
 
     g_scls = cp.asarray(batch.surf_class)
     g_sbnd = cp.asarray(batch.surf_boundary)
@@ -975,6 +961,7 @@ def run_general_cuda(
     g_san = cp.asarray(batch.surf_a_norm)
     g_std = cp.asarray(batch.surf_tau_diff)
     g_sad = cp.asarray(batch.surf_abs_diff)
+    g_swc = cp.asarray(batch.surf_win_curve)
 
     g_snm = cp.asarray(batch.surf_n_modes)
     g_sco0 = cp.asarray(batch.surf_ctf_out0)
@@ -996,6 +983,7 @@ def run_general_cuda(
 
     g_sfs = cp.asarray(batch.script_f_sigma)
     g_sdsky = cp.asarray(batch.surf_dif_sky_shdg)
+    g_sdhor = cp.asarray(batch.surf_dif_hor_shdg)
     g_ssunlit = cp.asarray(batch.surf_sunlit_u8)
 
     # Mutable state buffers
@@ -1038,6 +1026,13 @@ def run_general_cuda(
     grid = ((b_size + block_size - 1) // block_size,)
     block = (block_size,)
 
+    has_sys = batch.zone_sys is not None
+    g_sys = (
+        np.int32(1 if has_sys else 0),
+        cp.asarray(batch.zone_sys) if has_sys else cp.zeros(1, dtype=cp.float32),
+        cp.zeros((z_tot, SYS_OUT_STRIDE), dtype=cp.float32) if has_sys else cp.zeros(1, dtype=cp.float32),
+    )
+
     cp.cuda.Stream.null.synchronize()
     t_gpu0 = time.perf_counter()
     max_launch = 0.0
@@ -1061,130 +1056,69 @@ def run_general_cuda(
     # 2. Warmup days
     max_wu = int(np.max(batch.warmup_max_days))
     if zone_parallel:
-        z_bs = max(block_size, 64)
-        z_grid = ((z_tot + z_bs - 1) // z_bs,)
+        max_zones = int(np.max(np.diff(batch.zone_offset)))
+        z_bs = _zone_block_threads(block_size, max_zones)
+        blk_off = _zone_block_offsets(batch.zone_offset, z_bs)
+        z_grid = (len(blk_off) - 1,)
         z_block = (z_bs,)
-        g_zwustill = cp.ones(z_tot, dtype=cp.int32)
-        g_zwudays = cp.zeros(z_tot, dtype=cp.int32)
-        g_zwumaxt = cp.zeros(z_tot, dtype=cp.float32)
-        g_zwumint = cp.zeros(z_tot, dtype=cp.float32)
-        g_zwumaxh = cp.zeros(z_tot, dtype=cp.float32)
-        for day in range(1, max_wu + 1):
-            tl0 = time.perf_counter()
-            k_wu_z(
-                z_grid, z_block,
-                (
-                    np.int32(z_tot), np.int32(day), np.int32(steps_per_day), np.int32(sph), np.int32(batch.has_shading),
-                    g_site_idx, g_terr, g_gnd, g_wumin, g_wumax, g_ltol, g_ttol, g_hmin,
-                    g_zbidx, g_zsoff, g_zsfoff, g_zvol, g_zcz, g_zhvac, g_zcool, g_zmht, g_zmct,
-                    g_zhsp, g_zcsp, g_zgc, g_zgr, g_zvf, g_zopaa, g_zflra, g_zflralp, g_zotea,
-                    g_scls, g_sbnd, g_spart, g_sarea, g_stilt, g_scost, g_ssint, g_saz, g_snx, g_sny, g_snz,
-                    g_scz, g_sh, g_srm, g_ssun, g_swnd, g_ssao, g_ssai, g_sepsi, g_sepso,
-                    g_svfg, g_svfs, g_svfsir, g_svfgir, g_sas, g_socc, g_soct, g_soco, g_socz,
-                    g_sscon, g_stn, g_san, g_std, g_sad,
-                    g_snm, g_sco0, g_scy0, g_sci0, g_sloo, g_sloi, g_slio, g_slii,
-                    g_smd, g_smgno, g_smgni, g_smgoo, g_smgoi, g_smco, g_smci,
-                    g_sfs, g_sdsky, g_ssunlit,
-                    *wu_w,
-                    g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
-                    g_qso, g_qswi, g_qsw, g_mz,
-                    g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
-                    g_zkwh, g_zcool_kwh, g_ztemp,
-                    g_zwustill, g_zwudays, g_zwumaxt, g_zwumint, g_zwumaxh,
-                ),
-            )
-            cp.cuda.Stream.null.synchronize()
-            max_launch = max(max_launch, time.perf_counter() - tl0)
-            if int(cp.sum(g_zwustill).get()) == 0:
-                break
+        g_blk = cp.asarray(blk_off)
+        g_za = cp.zeros(z_tot, dtype=cp.float32)
+        g_zb = cp.zeros(z_tot, dtype=cp.float32)
 
-        # 3. Run period in TDR-safe chunks (zone-parallel)
-        chunk_steps = (
-            max(1, int(run_chunk_steps))
-            if run_chunk_steps is not None
-            else max(1, run_chunk_days) * steps_per_day
-        )
-        for st0 in range(0, n_run_steps, chunk_steps):
-            st1 = min(st0 + chunk_steps, n_run_steps)
-            tl0 = time.perf_counter()
-            k_run_z(
+        def launch_zones(is_warmup, day, st0, st1, n_weather, record, weather):
+            k_zone(
                 z_grid, z_block,
                 (
-                    np.int32(z_tot), np.int32(st0), np.int32(st1), np.int32(sph), np.int32(n_run_steps),
-                    np.int32(batch.has_shading), np.int32(1 if record_zone_temp else 0),
-                    g_site_idx, g_terr, g_gnd, g_hmin,
+                    np.int32(is_warmup), np.int32(day), np.int32(st0), np.int32(st1), np.int32(sph),
+                    np.int32(n_weather), np.int32(batch.has_shading), np.int32(record),
+                    g_site_idx, g_terr, g_gnd, g_hmin, g_wumin, g_wumax, g_ltol, g_ttol, g_blk, g_zoff,
                     g_zbidx, g_zsoff, g_zsfoff, g_zvol, g_zcz, g_zhvac, g_zcool, g_zmht, g_zmct,
-                    g_zhsp, g_zcsp, g_zgc, g_zgr, g_zvf, g_zopaa, g_zflra, g_zflralp, g_zotea,
+                    g_zhsp, g_zcsp, g_zgc, g_zgr, g_zvf, g_zopaa, g_zflra, g_zflralp, g_zotea, g_zskin,
                     g_scls, g_sbnd, g_spart, g_sarea, g_stilt, g_scost, g_ssint, g_saz, g_snx, g_sny, g_snz,
                     g_scz, g_sh, g_srm, g_ssun, g_swnd, g_ssao, g_ssai, g_sepsi, g_sepso,
                     g_svfg, g_svfs, g_svfsir, g_svfgir, g_sas, g_socc, g_soct, g_soco, g_socz,
-                    g_sscon, g_stn, g_san, g_std, g_sad,
+                    g_sscon, g_stn, g_san, g_std, g_sad, g_swc,
                     g_snm, g_sco0, g_scy0, g_sci0, g_sloo, g_sloi, g_slio, g_slii,
                     g_smd, g_smgno, g_smgni, g_smgoo, g_smgoi, g_smco, g_smci,
-                    g_sfs, g_sdsky, g_ssunlit,
-                    *run_w,
+                    g_sfs, g_sdsky, g_sdhor, g_ssunlit,
+                    *weather,
                     g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
                     g_qso, g_qswi, g_qsw, g_mz,
                     g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
                     g_hr_j, g_hr_cool_j, g_zkwh, g_zcool_kwh, g_ztemp,
+                    g_wustill, g_wudays, g_wumaxt, g_wumint, g_wumaxh, g_za, g_zb,
+                    *g_sys,
                 ),
             )
-            cp.cuda.Stream.null.synchronize()
-            max_launch = max(max_launch, time.perf_counter() - tl0)
-
-        gpu_s = time.perf_counter() - t_gpu0
-        hr_j = g_hr_j.get().astype(np.float64)
-        hr_cool_j = g_hr_cool_j.get().astype(np.float64)
-        z_kwh = g_zkwh.get().astype(np.float64)
-        z_cool_kwh = g_zcool_kwh.get().astype(np.float64)
-        ann_kwh = np.zeros(b_size, dtype=np.float64)
-        np.add.at(ann_kwh, batch.zone_bldg_idx, z_kwh)
-        ann_cool_kwh = np.zeros(b_size, dtype=np.float64)
-        np.add.at(ann_cool_kwh, batch.zone_bldg_idx, z_cool_kwh)
-        zwu = g_zwudays.get().astype(np.int32)
-        wu_days = np.zeros(b_size, dtype=np.int32)
-        np.maximum.at(wu_days, batch.zone_bldg_idx, zwu)
-        z_temp = g_ztemp.get() if record_zone_temp else None
-        return GeneralSimResult(
-            building_ids=list(batch.building_ids),
-            rungs=list(batch.rungs),
-            hourly_heating_j=hr_j,
-            annual_heating_kwh=ann_kwh,
-            zone_names=list(batch.zone_names),
-            zone_annual_kwh=z_kwh,
-            warmup_days=wu_days,
-            zone_mean_air_temp_c=z_temp,
-            gpu_s=gpu_s,
-            max_launch_s=max_launch,
-            hourly_cooling_j=hr_cool_j,
-            annual_cooling_kwh=ann_cool_kwh,
-            zone_annual_cool_kwh=z_cool_kwh,
-        )
 
     for day in range(1, max_wu + 1):
         tl0 = time.perf_counter()
-        k_wu(
-            grid, block,
-            (
-                np.int32(b_size), np.int32(day), np.int32(steps_per_day), np.int32(sph), np.int32(batch.has_shading),
-                g_site_idx, g_terr, g_zoff, g_soff, g_gnd, g_wumin, g_wumax, g_ltol, g_ttol, g_hmin,
-                g_zsoff, g_zsfoff, g_zvol, g_zcz, g_zhvac, g_zcool, g_zmht, g_zmct,
-                g_zhsp, g_zcsp, g_zgc, g_zgr, g_zvf, g_zopaa, g_zflra, g_zflralp, g_zotea,
-                g_scls, g_sbnd, g_spart, g_sarea, g_stilt, g_scost, g_ssint, g_saz, g_snx, g_sny, g_snz,
-                g_scz, g_sh, g_srm, g_ssun, g_swnd, g_ssao, g_ssai, g_sepsi, g_sepso,
-                g_svfg, g_svfs, g_svfsir, g_svfgir, g_sas, g_socc, g_soct, g_soco, g_socz,
-                g_sscon, g_stn, g_san, g_std, g_sad,
-                g_snm, g_sco0, g_scy0, g_sci0, g_sloo, g_sloi, g_slio, g_slii,
-                g_smd, g_smgno, g_smgni, g_smgoo, g_smgoi, g_smco, g_smci,
-                g_sfs, g_sdsky, g_ssunlit,
-                *wu_w,
-                g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
-                g_qso, g_qswi, g_qsw, g_mz,
-                g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
-                g_hr_j, g_hr_cool_j, g_zkwh, g_zcool_kwh, g_ztemp,
-                g_wustill, g_wudays, g_wumaxt, g_wumint, g_wumaxh,
-            ),
-        )
+        if zone_parallel:
+            launch_zones(1, day, 0, steps_per_day, steps_per_day, 0, wu_w)
+        else:
+            k_wu(
+                grid, block,
+                (
+                    np.int32(b_size), np.int32(day), np.int32(steps_per_day), np.int32(sph), np.int32(batch.has_shading),
+                    g_site_idx, g_terr, g_zoff, g_soff, g_gnd, g_wumin, g_wumax, g_ltol, g_ttol, g_hmin,
+                    g_zsoff, g_zsfoff, g_zvol, g_zcz, g_zhvac, g_zcool, g_zmht, g_zmct,
+                    g_zhsp, g_zcsp, g_zgc, g_zgr, g_zvf, g_zopaa, g_zflra, g_zflralp, g_zotea, g_zskin,
+                    g_scls, g_sbnd, g_spart, g_sarea, g_stilt, g_scost, g_ssint, g_saz, g_snx, g_sny, g_snz,
+                    g_scz, g_sh, g_srm, g_ssun, g_swnd, g_ssao, g_ssai, g_sepsi, g_sepso,
+                    g_svfg, g_svfs, g_svfsir, g_svfgir, g_sas, g_socc, g_soct, g_soco, g_socz,
+                    g_sscon, g_stn, g_san, g_std, g_sad, g_swc,
+                    g_snm, g_sco0, g_scy0, g_sci0, g_sloo, g_sloi, g_slio, g_slii,
+                    g_smd, g_smgno, g_smgni, g_smgoo, g_smgoi, g_smco, g_smci,
+                    g_sfs, g_sdsky, g_sdhor, g_ssunlit,
+                    *wu_w,
+                    g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
+                    g_qso, g_qswi, g_qsw, g_mz,
+                    g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
+                    g_hr_j, g_hr_cool_j, g_zkwh, g_zcool_kwh, g_ztemp,
+                    g_wustill, g_wudays, g_wumaxt, g_wumint, g_wumaxh,
+                    *g_sys,
+                ),
+            )
         cp.cuda.Stream.null.synchronize()
         max_launch = max(max_launch, time.perf_counter() - tl0)
         if int(cp.sum(g_wustill).get()) == 0:
@@ -1199,28 +1133,32 @@ def run_general_cuda(
     for st0 in range(0, n_run_steps, chunk_steps):
         st1 = min(st0 + chunk_steps, n_run_steps)
         tl0 = time.perf_counter()
-        k_run(
-            grid, block,
-            (
-                np.int32(b_size), np.int32(st0), np.int32(st1), np.int32(sph), np.int32(n_run_steps),
-                np.int32(batch.has_shading), np.int32(1 if record_zone_temp else 0),
-                g_site_idx, g_terr, g_zoff, g_soff, g_gnd, g_hmin,
-                g_zsoff, g_zsfoff, g_zvol, g_zcz, g_zhvac, g_zcool, g_zmht, g_zmct,
-                g_zhsp, g_zcsp, g_zgc, g_zgr, g_zvf, g_zopaa, g_zflra, g_zflralp, g_zotea,
-                g_scls, g_sbnd, g_spart, g_sarea, g_stilt, g_scost, g_ssint, g_saz, g_snx, g_sny, g_snz,
-                g_scz, g_sh, g_srm, g_ssun, g_swnd, g_ssao, g_ssai, g_sepsi, g_sepso,
-                g_svfg, g_svfs, g_svfsir, g_svfgir, g_sas, g_socc, g_soct, g_soco, g_socz,
-                g_sscon, g_stn, g_san, g_std, g_sad,
-                g_snm, g_sco0, g_scy0, g_sci0, g_sloo, g_sloi, g_slio, g_slii,
-                g_smd, g_smgno, g_smgni, g_smgoo, g_smgoi, g_smco, g_smci,
-                g_sfs, g_sdsky, g_ssunlit,
-                *run_w,
-                g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
-                g_qso, g_qswi, g_qsw, g_mz,
-                g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
-                g_hr_j, g_hr_cool_j, g_zkwh, g_zcool_kwh, g_ztemp,
-            ),
-        )
+        if zone_parallel:
+            launch_zones(0, 0, st0, st1, n_run_steps, 1 if record_zone_temp else 0, run_w)
+        else:
+            k_run(
+                grid, block,
+                (
+                    np.int32(b_size), np.int32(st0), np.int32(st1), np.int32(sph), np.int32(n_run_steps),
+                    np.int32(batch.has_shading), np.int32(1 if record_zone_temp else 0),
+                    g_site_idx, g_terr, g_zoff, g_soff, g_gnd, g_hmin,
+                    g_zsoff, g_zsfoff, g_zvol, g_zcz, g_zhvac, g_zcool, g_zmht, g_zmct,
+                    g_zhsp, g_zcsp, g_zgc, g_zgr, g_zvf, g_zopaa, g_zflra, g_zflralp, g_zotea, g_zskin,
+                    g_scls, g_sbnd, g_spart, g_sarea, g_stilt, g_scost, g_ssint, g_saz, g_snx, g_sny, g_snz,
+                    g_scz, g_sh, g_srm, g_ssun, g_swnd, g_ssao, g_ssai, g_sepsi, g_sepso,
+                    g_svfg, g_svfs, g_svfsir, g_svfgir, g_sas, g_socc, g_soct, g_soco, g_socz,
+                    g_sscon, g_stn, g_san, g_std, g_sad, g_swc,
+                    g_snm, g_sco0, g_scy0, g_sci0, g_sloo, g_sloi, g_slio, g_slii,
+                    g_smd, g_smgno, g_smgni, g_smgoo, g_smgoi, g_smco, g_smci,
+                    g_sfs, g_sdsky, g_sdhor, g_ssunlit,
+                    *run_w,
+                    g_tsi, g_tso, g_tsip, g_tsop, g_tsio, g_th1, g_th2, g_hci, g_cci, g_cco,
+                    g_qso, g_qswi, g_qsw, g_mz,
+                    g_tmat, g_xmat, g_dsx, g_wz, g_wza, g_wp, g_dsw, g_nsys,
+                    g_hr_j, g_hr_cool_j, g_zkwh, g_zcool_kwh, g_ztemp,
+                    *g_sys,
+                ),
+            )
         cp.cuda.Stream.null.synchronize()
         max_launch = max(max_launch, time.perf_counter() - tl0)
 
@@ -1233,8 +1171,10 @@ def run_general_cuda(
     z_cool_kwh = g_zcool_kwh.get().astype(np.float64)
     wu_days = g_wudays.get().astype(np.int32)
     z_temp = g_ztemp.get() if record_zone_temp else None
+    coil = coil_outputs(batch, g_sys[2].get() if has_sys else None, hr_j, hr_cool_j, z_kwh, z_cool_kwh)
 
     return GeneralSimResult(
+        **coil,
         building_ids=list(batch.building_ids),
         rungs=list(batch.rungs),
         hourly_heating_j=hr_j,

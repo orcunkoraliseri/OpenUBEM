@@ -14,7 +14,15 @@ import time
 import numpy as np
 
 from openubem.gpusim.backends.general_cuda import GeneralSimResult
-from openubem.gpusim.general_model import GeneralBatch
+from openubem.gpusim.general_model import (
+    SYS_OUT_STRIDE,
+    GeneralBatch,
+    check_weather_steps,
+    coil_outputs,
+    needs_sizing,
+    size_zone_systems,
+    sizing_batch,
+)
 from openubem.gpusim.weather import WeatherSeries
 
 _KERNEL_DIR = Path(__file__).resolve().parent / "kernel"
@@ -72,6 +80,7 @@ typedef struct {
     const float *zone_floor_area_sw;
     const float *zone_floor_alpha_eff;
     const float *zone_total_eps_area;
+    const float *zone_skin;
 
     const int32_t *surf_class;
     const int32_t *surf_boundary;
@@ -107,6 +116,7 @@ typedef struct {
     const float *surf_a_norm;
     const float *surf_tau_diff;
     const float *surf_abs_diff;
+    const float *surf_win_curve;
     const int32_t *surf_n_modes;
     const float *surf_ctf_out0;
     const float *surf_ctf_cross0;
@@ -127,6 +137,7 @@ typedef struct {
 
     const float *script_f_sigma;
     const float *surf_dif_sky_shdg;
+    const float *surf_dif_hor_shdg;
     const uint8_t *surf_sunlit_u8;
 
     const float *wu_w[15];
@@ -138,6 +149,9 @@ typedef struct {
     float *zone_annual_cool_kwh;
     float *zone_temp_rec;
     int32_t *warmup_days_out;
+    int32_t has_sys;
+    const float *zone_sys;
+    float *zone_sys_out;
 } HostBatchArgs;
 
 static void run_one_building(int b, const HostBatchArgs *a,
@@ -218,7 +232,7 @@ static void run_one_building(int b, const HostBatchArgs *a,
                 a->zone_max_heat_sup_t, a->zone_min_cool_sup_t,
                 a->zone_heat_sp_hr, a->zone_cool_sp_hr, a->zone_gain_conv_hr,
                 a->zone_gain_rad_hr, a->zone_vent_flow_hr, a->zone_total_op_aa,
-                a->zone_floor_area_sw, a->zone_floor_alpha_eff, a->zone_total_eps_area,
+                a->zone_floor_area_sw, a->zone_floor_alpha_eff, a->zone_total_eps_area, a->zone_skin,
                 a->surf_class, a->surf_boundary, a->surf_partner_idx, a->surf_area,
                 a->surf_tilt_deg, a->surf_cos_tilt, a->surf_sin_tilt,
                 a->surf_azimuth_deg, a->surf_nx, a->surf_ny, a->surf_nz,
@@ -229,11 +243,11 @@ static void run_one_building(int b, const HostBatchArgs *a,
                 a->surf_vf_ground_ir, a->surf_air_sky_split, a->surf_osc_c_const,
                 a->surf_osc_t_const, a->surf_osc_c_out, a->surf_osc_c_zone,
                 a->surf_scon, a->surf_t_norm, a->surf_a_norm, a->surf_tau_diff,
-                a->surf_abs_diff, a->surf_n_modes, a->surf_ctf_out0,
+                a->surf_abs_diff, a->surf_win_curve, a->surf_n_modes, a->surf_ctf_out0,
                 a->surf_ctf_cross0, a->surf_ctf_in0, a->surf_lag_oo, a->surf_lag_oi,
                 a->surf_lag_io, a->surf_lag_ii, a->surf_m_decay, a->surf_m_gno,
                 a->surf_m_gni, a->surf_m_goo, a->surf_m_goi, a->surf_m_co,
-                a->surf_m_ci, a->script_f_sigma, a->surf_dif_sky_shdg,
+                a->surf_m_ci, a->script_f_sigma, a->surf_dif_sky_shdg, a->surf_dif_hor_shdg,
                 a->surf_sunlit_u8,
                 a->wu_w[0], a->wu_w[1], a->wu_w[2], a->wu_w[3], a->wu_w[4],
                 a->wu_w[5], a->wu_w[6], a->wu_w[7], a->wu_w[8], a->wu_w[9],
@@ -247,7 +261,8 @@ static void run_one_building(int b, const HostBatchArgs *a,
                 dsw_prev.data(), num_sys_last.data(),
                 a->hourly_heating_j, a->hourly_cooling_j,
                 a->zone_annual_kwh, a->zone_annual_cool_kwh, a->zone_temp_rec,
-                &max_t, &min_t, &max_h
+                &max_t, &min_t, &max_h,
+                a->has_sys, a->zone_sys, a->zone_sys_out
             );
         }
         int pass_max = (GPUSIM_FABS(max_t_prev - max_t) <= a->temp_conv_tol[b]);
@@ -280,7 +295,7 @@ static void run_one_building(int b, const HostBatchArgs *a,
             a->zone_max_heat_sup_t, a->zone_min_cool_sup_t,
             a->zone_heat_sp_hr, a->zone_cool_sp_hr, a->zone_gain_conv_hr,
             a->zone_gain_rad_hr, a->zone_vent_flow_hr, a->zone_total_op_aa,
-            a->zone_floor_area_sw, a->zone_floor_alpha_eff, a->zone_total_eps_area,
+            a->zone_floor_area_sw, a->zone_floor_alpha_eff, a->zone_total_eps_area, a->zone_skin,
             a->surf_class, a->surf_boundary, a->surf_partner_idx, a->surf_area,
             a->surf_tilt_deg, a->surf_cos_tilt, a->surf_sin_tilt,
             a->surf_azimuth_deg, a->surf_nx, a->surf_ny, a->surf_nz,
@@ -291,11 +306,11 @@ static void run_one_building(int b, const HostBatchArgs *a,
             a->surf_vf_ground_ir, a->surf_air_sky_split, a->surf_osc_c_const,
             a->surf_osc_t_const, a->surf_osc_c_out, a->surf_osc_c_zone,
             a->surf_scon, a->surf_t_norm, a->surf_a_norm, a->surf_tau_diff,
-            a->surf_abs_diff, a->surf_n_modes, a->surf_ctf_out0,
+            a->surf_abs_diff, a->surf_win_curve, a->surf_n_modes, a->surf_ctf_out0,
             a->surf_ctf_cross0, a->surf_ctf_in0, a->surf_lag_oo, a->surf_lag_oi,
             a->surf_lag_io, a->surf_lag_ii, a->surf_m_decay, a->surf_m_gno,
             a->surf_m_gni, a->surf_m_goo, a->surf_m_goi, a->surf_m_co,
-            a->surf_m_ci, a->script_f_sigma, a->surf_dif_sky_shdg,
+            a->surf_m_ci, a->script_f_sigma, a->surf_dif_sky_shdg, a->surf_dif_hor_shdg,
             a->surf_sunlit_u8,
             a->run_w[0], a->run_w[1], a->run_w[2], a->run_w[3], a->run_w[4],
             a->run_w[5], a->run_w[6], a->run_w[7], a->run_w[8], a->run_w[9],
@@ -309,7 +324,8 @@ static void run_one_building(int b, const HostBatchArgs *a,
             dsw_prev.data(), num_sys_last.data(),
             a->hourly_heating_j, a->hourly_cooling_j,
             a->zone_annual_kwh, a->zone_annual_cool_kwh, a->zone_temp_rec,
-            &d1, &d2, &d3
+            &d1, &d2, &d3,
+            a->has_sys, a->zone_sys, a->zone_sys_out
         );
     }
 }
@@ -433,6 +449,7 @@ class _HostBatchArgs(ctypes.Structure):
         ("zone_floor_area_sw", _C_FLOAT_P),
         ("zone_floor_alpha_eff", _C_FLOAT_P),
         ("zone_total_eps_area", _C_FLOAT_P),
+        ("zone_skin", _C_FLOAT_P),
         ("surf_class", _C_INT32_P),
         ("surf_boundary", _C_INT32_P),
         ("surf_partner_idx", _C_INT32_P),
@@ -467,6 +484,7 @@ class _HostBatchArgs(ctypes.Structure):
         ("surf_a_norm", _C_FLOAT_P),
         ("surf_tau_diff", _C_FLOAT_P),
         ("surf_abs_diff", _C_FLOAT_P),
+        ("surf_win_curve", _C_FLOAT_P),
         ("surf_n_modes", _C_INT32_P),
         ("surf_ctf_out0", _C_FLOAT_P),
         ("surf_ctf_cross0", _C_FLOAT_P),
@@ -486,6 +504,7 @@ class _HostBatchArgs(ctypes.Structure):
         ("surf_m_si", _C_FLOAT_P),
         ("script_f_sigma", _C_FLOAT_P),
         ("surf_dif_sky_shdg", _C_FLOAT_P),
+        ("surf_dif_hor_shdg", _C_FLOAT_P),
         ("surf_sunlit_u8", _C_UINT8_P),
         ("wu_w", _FLOAT_PTR_ARRAY_15),
         ("run_w", _FLOAT_PTR_ARRAY_15),
@@ -495,6 +514,9 @@ class _HostBatchArgs(ctypes.Structure):
         ("zone_annual_cool_kwh", _C_FLOAT_P),
         ("zone_temp_rec", _C_FLOAT_P),
         ("warmup_days_out", _C_INT32_P),
+        ("has_sys", ctypes.c_int32),
+        ("zone_sys", _C_FLOAT_P),
+        ("zone_sys_out", _C_FLOAT_P),
     ]
 
 
@@ -612,6 +634,13 @@ def run_general_host(
     Returns:
         ``GeneralSimResult`` with hourly/annual heating and cooling outputs.
     """
+    check_weather_steps(batch, site_weathers)
+    if needs_sizing(batch):
+        pre = run_general_host(
+            sizing_batch(batch), site_weathers, max_workers=max_workers
+        )
+        batch = size_zone_systems(batch, pre.zone_peak_flow_m3_s)
+
     lib = _load_host_library()
     b_size = int(batch.batch_size)
     z_tot = int(batch.n_zones_total)
@@ -632,6 +661,13 @@ def run_general_host(
         else np.zeros(1, dtype=np.float32)
     )
     wu_days = np.zeros(b_size, dtype=np.int32)
+
+    has_sys = batch.zone_sys is not None
+    sys_out = (
+        np.zeros((z_tot, SYS_OUT_STRIDE), dtype=np.float32)
+        if has_sys
+        else np.zeros(1, dtype=np.float32)
+    )
 
     keepalive: list[np.ndarray] = [*run_w, *wu_w]
 
@@ -693,6 +729,7 @@ def run_general_host(
         zone_floor_area_sw=_f32(batch.zone_floor_area_sw),
         zone_floor_alpha_eff=_f32(batch.zone_floor_alpha_eff),
         zone_total_eps_area=_f32(batch.zone_total_eps_area),
+        zone_skin=_f32(batch.zone_skin),
         surf_class=_i32(batch.surf_class),
         surf_boundary=_i32(batch.surf_boundary),
         surf_partner_idx=_i32(batch.surf_partner_idx),
@@ -727,6 +764,7 @@ def run_general_host(
         surf_a_norm=_f32(batch.surf_a_norm),
         surf_tau_diff=_f32(batch.surf_tau_diff),
         surf_abs_diff=_f32(batch.surf_abs_diff),
+        surf_win_curve=_f32(batch.surf_win_curve),
         surf_n_modes=_i32(batch.surf_n_modes),
         surf_ctf_out0=_f32(batch.surf_ctf_out0),
         surf_ctf_cross0=_f32(batch.surf_ctf_cross0),
@@ -746,6 +784,7 @@ def run_general_host(
         surf_m_si=_f32(batch.surf_m_si),
         script_f_sigma=_f32(batch.script_f_sigma),
         surf_dif_sky_shdg=_f32(batch.surf_dif_sky_shdg),
+        surf_dif_hor_shdg=_f32(batch.surf_dif_hor_shdg),
         surf_sunlit_u8=sunlit_ptr,
         wu_w=wu_ptrs,
         run_w=run_ptrs,
@@ -755,6 +794,9 @@ def run_general_host(
         zone_annual_cool_kwh=z_cool_kwh.ctypes.data_as(_C_FLOAT_P),
         zone_temp_rec=z_temp.ctypes.data_as(_C_FLOAT_P),
         warmup_days_out=wu_days.ctypes.data_as(_C_INT32_P),
+        has_sys=1 if has_sys else 0,
+        zone_sys=_f32(batch.zone_sys if has_sys else np.zeros(1, dtype=np.float32)),
+        zone_sys_out=sys_out.ctypes.data_as(_C_FLOAT_P),
     )
 
     t0 = time.perf_counter()
@@ -765,7 +807,13 @@ def run_general_host(
 
     hr_heat_f64 = hr_heat_j.astype(np.float64)
     hr_cool_f64 = hr_cool_j.astype(np.float64)
+    z_heat_f64 = z_heat_kwh.astype(np.float64)
+    z_cool_f64 = z_cool_kwh.astype(np.float64)
+    coil = coil_outputs(
+        batch, sys_out if has_sys else None, hr_heat_f64, hr_cool_f64, z_heat_f64, z_cool_f64
+    )
     return GeneralSimResult(
+        **coil,
         building_ids=list(batch.building_ids),
         rungs=list(batch.rungs),
         hourly_heating_j=hr_heat_f64,

@@ -8,7 +8,7 @@ on arbitrarily thick multi-layer constructions.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 from typing import Any
@@ -44,7 +44,8 @@ from openubem.gpusim.schedules import (
     load_schedule_file_hourly,
     resolve_schedule_path,
 )
-from openubem.gpusim.shading import compute_exterior_shading
+from openubem.gpusim.physics.glazing import energyplus_glazing
+from openubem.gpusim.shading import compute_building_shadows, compute_exterior_shading
 from openubem.gpusim.subset import ParsedIdfObject, SubsetCheckResult, parse_expidf
 from openubem.gpusim.viewfactors import (
     calc_approximate_view_factors,
@@ -66,6 +67,12 @@ TERRAIN_MAP: dict[str, int] = {
 }
 
 MAX_MODES: int = 12
+
+SYS_HDR: int = 8
+SYS_STRIDE: int = SYS_HDR + 2 * 8760
+SYS_OUT_HDR: int = 2
+SYS_OUT_STRIDE: int = SYS_OUT_HDR + 3 * 8760
+SYS_TYPES: dict[str, int] = {"singlefan": 1, "vavproportional": 2, "vavfixed": 3}
 
 GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
     {
@@ -112,6 +119,10 @@ GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
         "ZONEHVAC:EQUIPMENTCONNECTIONS",
         "ZONEHVAC:EQUIPMENTLIST",
         "ZONEHVAC:IDEALLOADSAIRSYSTEM",
+        "OPENUBEM:ZONEOUTDOORAIR",
+        "OPENUBEM:SOLARMETHOD",
+        "OPENUBEM:ZONESKINLOSS",
+        "OPENUBEM:ZONENOCOOLING",
         "OUTPUT:VARIABLE",
         "OUTPUT:VARIABLEDICTIONARY",
         "OUTPUT:TABLE:SUMMARYREPORTS",
@@ -123,6 +134,9 @@ GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
         "OUTPUT:METER:METERFILEONLY",
     }
 )
+
+WIND_EXPOSED_WETTABLE = 2
+SHADOW_SAMPLE_GRID = 3
 
 
 def _field(obj: ParsedIdfObject, index: int, default: str = "") -> str:
@@ -325,6 +339,7 @@ class GeneralBatch:
     zone_floor_area_sw: np.ndarray     # [Z] float32
     zone_floor_alpha_eff: np.ndarray   # [Z] float32
     zone_total_eps_area: np.ndarray    # [Z] float32
+    zone_skin: np.ndarray              # [Z * 2] float32, (UA, UA * T)
 
     # Per-surface [S]
     surf_zone_idx: np.ndarray          # [S] int32
@@ -362,6 +377,7 @@ class GeneralBatch:
     surf_a_norm: np.ndarray            # [S] float32
     surf_tau_diff: np.ndarray          # [S] float32
     surf_abs_diff: np.ndarray          # [S] float32
+    surf_win_curve: np.ndarray         # [S * 12] float32
 
     # Modal conduction [S] and [S, MAX_MODES]
     surf_n_modes: np.ndarray           # [S] int32
@@ -388,12 +404,17 @@ class GeneralBatch:
     # Exterior shading (S3)
     has_shading: int
     surf_dif_sky_shdg: np.ndarray      # [S] float32
+    surf_dif_hor_shdg: np.ndarray    # [S] float32
     surf_sunlit_u8: np.ndarray         # [S, 8760] uint8 (or [1, 1] dummy if has_shading==0)
 
     # Hourly per-building internal equipment & lighting power [B, 8760] W (optional)
     bldg_lights_w_hr: np.ndarray | None = None
     bldg_equip_w_hr: np.ndarray | None = None
     bldg_gas_equip_w_hr: np.ndarray | None = None
+
+    zone_sys: np.ndarray | None = None          # [Z, SYS_STRIDE] float32
+    zone_sys_info: list[dict[str, Any] | None] | None = None
+    zone_sys_sized: bool = False
 
 
 def _resolve_hourly_schedule(
@@ -427,6 +448,250 @@ def _resolve_hourly_schedule(
     raise ValueError(f"Unknown schedule '{sched_name}'")
 
 
+def _saturation_pressure_pa(t_c: float) -> float:
+    """Saturation pressure over water (ASHRAE Fundamentals ch. 1, Hyland-Wexler)."""
+    t_k = t_c + 273.15
+    return math.exp(
+        -5.8002206e3 / t_k
+        + 1.3914993
+        - 4.8640239e-2 * t_k
+        + 4.1764768e-5 * t_k**2
+        - 1.4452093e-8 * t_k**3
+        + 6.5459673 * math.log(t_k)
+    )
+
+
+def _design_outdoor_air_m3_s(
+    obj: ParsedIdfObject, people: float, floor_area: float, volume: float
+) -> float:
+    """Zone design outdoor air flow from an ``OpenUBEM:ZoneOutdoorAir`` object."""
+    method = _field(obj, 3, "Flow/Person").casefold()
+    person = _float_field(obj, 4) * people
+    area = _float_field(obj, 5) * floor_area
+    zone = _float_field(obj, 6)
+    ach = _float_field(obj, 7) * volume / 3600.0
+    values = {
+        "flow/person": person,
+        "flow/area": area,
+        "flow/zone": zone,
+        "airchanges/hour": ach,
+        "sum": person + area + zone + ach,
+        "maximum": max(person, area, zone, ach),
+    }
+    if method not in values:
+        raise ValueError(f"Unsupported outdoor air method: {_field(obj, 3)}")
+    return values[method]
+
+
+def _optional_float(obj: ParsedIdfObject, index: int) -> float | None:
+    raw = _field(obj, index, "")
+    if not raw or raw.casefold() == "autosize":
+        return None
+    return float(raw)
+
+
+def _zone_systems(
+    objects: list[ParsedIdfObject],
+    zones_data: list[dict[str, Any]],
+    zone_key_to_local: dict[str, int],
+    schedule: Any,
+) -> None:
+    """Set ``zd["sys"]`` for every zone that has an ``OpenUBEM:ZoneOutdoorAir``."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    totals: dict[str, float] = {}
+    for obj in objects:
+        zkey = _field(obj, 0).casefold()
+        if zkey not in zone_key_to_local:
+            raise ValueError(f"Outdoor air names unknown zone {_field(obj, 0)!r}")
+        zd = zones_data[zone_key_to_local[zkey]]
+        sys_type = SYS_TYPES[_field(obj, 2).casefold()]
+        v_oa = _design_outdoor_air_m3_s(
+            obj, zd["design_people"], zd["floor_area"], zd["volume"]
+        )
+        available = (schedule(_field(obj, 11), 1.0) > 0.0).astype(np.float64)
+        fan_mode = _field(obj, 12, "Cycling")
+        if sys_type != SYS_TYPES["singlefan"] or fan_mode.casefold() == "continuous":
+            mode = np.full(8760, 2.0)
+        elif fan_mode.casefold() == "cycling":
+            mode = np.full(8760, 1.0)
+        else:
+            mode = np.where(schedule(fan_mode, 0.0) != 0.0, 2.0, 1.0)
+        t_cool = _float_field(obj, 13, 12.8)
+        group = _field(obj, 1).casefold()
+        info = {
+            "type": sys_type,
+            "econ": 1 if _field(obj, 15).casefold() == "differentialdrybulb" else 0,
+            "v_oa": v_oa,
+            "oa_hr": v_oa
+            * schedule(_field(obj, 8), 1.0)
+            * schedule(_field(obj, 10), 1.0)
+            * available,
+            "fan_hr": mode * available,
+            "min_frac": _float_field(obj, 16, 0.0),
+            "t_cool": t_cool,
+            "t_heat": _float_field(obj, 14, 50.0),
+            "pws": _saturation_pressure_pa(t_cool),
+            "group": group,
+            "supply_max": _optional_float(obj, 17),
+            "sf_heat": _float_field(obj, 18, 1.0),
+            "sf_cool": _float_field(obj, 19, 1.0),
+        }
+        zd["sys"] = info
+        groups.setdefault(group, []).append(info)
+        total = _optional_float(obj, 9)
+        if total is not None:
+            totals[group] = total
+    for group, total in totals.items():
+        members = groups[group]
+        v_sum = sum(m["v_oa"] for m in members)
+        for member in members:
+            scale = total / v_sum if v_sum > 0.0 else 0.0
+            member["oa_hr"] = member["oa_hr"] * scale
+            member["v_oa"] = member["v_oa"] * scale
+
+
+def needs_sizing(batch: GeneralBatch) -> bool:
+    """True when the batch has HVAC systems whose design flows are not set yet."""
+    return batch.zone_sys is not None and not batch.zone_sys_sized
+
+
+def sizing_batch(batch: GeneralBatch) -> GeneralBatch:
+    """Copy of the batch for the sizing pass: no outdoor air, systems always on."""
+    zone_sys = batch.zone_sys.copy()
+    zone_sys[:, 2] = 0.0
+    zone_sys[:, SYS_HDR + 8760 :] = 1.0
+    return replace(batch, zone_sys=zone_sys, zone_sys_sized=True)
+
+
+def size_zone_systems(batch: GeneralBatch, peak_flow: np.ndarray) -> GeneralBatch:
+    """Autosize design supply flows from the sizing pass peaks.
+
+    Args:
+        batch: Batch with ``zone_sys`` not yet sized.
+        peak_flow: ``[Z, 2]`` peak heating and cooling supply flows in m3/s.
+
+    Returns:
+        A sized copy. For proportional VAV systems every zone takes the system
+        outdoor air fraction of its design flow.
+    """
+    zone_sys = batch.zone_sys.copy()
+    vav: dict[tuple[int, str], list[int]] = {}
+    for z, info in enumerate(batch.zone_sys_info):
+        if info is None:
+            continue
+        design = info["supply_max"]
+        if design is None:
+            design = max(
+                info["sf_heat"] * float(peak_flow[z, 0]),
+                info["sf_cool"] * float(peak_flow[z, 1]),
+                info["v_oa"],
+            )
+        zone_sys[z, 2] = design
+        if info["type"] == SYS_TYPES["vavproportional"]:
+            vav.setdefault((int(batch.zone_bldg_idx[z]), info["group"]), []).append(z)
+    for members in vav.values():
+        design_sum = float(np.sum(zone_sys[members, 2], dtype=np.float64))
+        if design_sum <= 0.0:
+            continue
+        oa_sum = np.sum(
+            [batch.zone_sys_info[z]["oa_hr"] for z in members], axis=0
+        )
+        for z in members:
+            zone_sys[z, SYS_HDR : SYS_HDR + 8760] = (
+                oa_sum * float(zone_sys[z, 2]) / design_sum
+            )
+    has_cooling = batch.zone_has_cooling.copy()
+    for z, info in enumerate(batch.zone_sys_info):
+        if info is not None and info.get("no_cooling_coil"):
+            has_cooling[z] = 0
+    return replace(batch, zone_sys=zone_sys, zone_has_cooling=has_cooling, zone_sys_sized=True)
+
+
+def coil_outputs(
+    batch: GeneralBatch,
+    sys_out: np.ndarray | None,
+    hourly_heating_j: np.ndarray,
+    hourly_cooling_j: np.ndarray,
+    zone_heating_kwh: np.ndarray,
+    zone_cooling_kwh: np.ndarray,
+) -> dict[str, np.ndarray | None]:
+    """Coil load fields of a simulation result.
+
+    Without HVAC systems the coil loads equal the room loads. Cooling includes
+    the latent part.
+    """
+    if sys_out is None:
+        zeros = np.zeros_like(hourly_cooling_j)
+        return {
+            "hourly_coil_heating_j": hourly_heating_j.copy(),
+            "hourly_coil_cooling_j": hourly_cooling_j.copy(),
+            "hourly_coil_latent_j": zeros,
+            "zone_coil_heating_kwh": zone_heating_kwh.copy(),
+            "zone_coil_cooling_kwh": zone_cooling_kwh.copy(),
+            "zone_coil_latent_kwh": np.zeros_like(zone_cooling_kwh),
+            "zone_design_flow_m3_s": np.zeros_like(zone_heating_kwh),
+            "zone_peak_flow_m3_s": None,
+        }
+    out = np.asarray(sys_out).reshape(batch.n_zones_total, SYS_OUT_STRIDE)
+    result: dict[str, np.ndarray | None] = {
+        "zone_design_flow_m3_s": batch.zone_sys[:, 2].astype(np.float64),
+        "zone_peak_flow_m3_s": out[:, :SYS_OUT_HDR].astype(np.float64),
+    }
+    for k, name in enumerate(("heating", "cooling", "latent")):
+        start = SYS_OUT_HDR + k * 8760
+        zone_hr = out[:, start : start + 8760].astype(np.float64)
+        bldg = np.zeros((batch.batch_size, 8760), dtype=np.float64)
+        np.add.at(bldg, batch.zone_bldg_idx, zone_hr)
+        result[f"hourly_coil_{name}_j"] = bldg
+        result[f"zone_coil_{name}_kwh"] = np.sum(zone_hr, axis=1) / 3.6e6
+    return result
+
+
+# Beam transmittance and absorptance over normal (clear glass), used without OpenUBEM:SolarMethod.
+_DEFAULT_WINDOW_CURVE = (
+    3.5621, -6.3941, 6.2454, -2.4134, 0.0, 0.0,
+    2.6177, -3.1518, 1.8944, -0.3603, 0.0, 0.0,
+)
+
+
+def check_weather_steps(batch: "GeneralBatch", site_weathers: list[WeatherSeries]) -> None:
+    """Raise ``ValueError`` unless every weather series uses the batch's steps per hour."""
+    for i, wx in enumerate(site_weathers):
+        if int(wx.steps_per_hour) != int(batch.steps_per_hour):
+            raise ValueError(
+                f"Weather site {i} has {int(wx.steps_per_hour)} steps per hour, "
+                f"the batch has {int(batch.steps_per_hour)}"
+            )
+
+
+def _exterior_shadow_inputs(
+    by_type: dict[str, list[ParsedIdfObject]], sol_dist: str
+) -> tuple[str, int]:
+    """Who casts exterior shadows and how often, from ``Building`` and ``ShadowCalculation``.
+
+    Returns ``("", n)`` for no exterior shadows, ``"detached"`` or ``"all"`` for the casters.
+    """
+    if sol_dist == "minimalshadowing":
+        return "", 0
+    objs = by_type.get("SHADOWCALCULATION", [])
+    if not objs:
+        return "all", 20
+    fields = [f.strip().casefold() for f in objs[0].fields]
+    fields += [""] * max(0, 10 - len(fields))
+    if fields[0] in ("averageoverdaysinfrequency", "timestepfrequency"):
+        update, frequency, disabled = fields[0], fields[1], (False, False)
+    else:
+        if fields[0] in ("scheduled", "imported"):
+            raise ValueError(f"ShadowCalculation method '{fields[0]}' is not supported")
+        update, frequency = fields[1], fields[2]
+        disabled = (fields[8] == "yes", fields[9] == "yes")
+    if disabled[0] != disabled[1]:
+        raise ValueError("ShadowCalculation: disabling self-shading by zone group is not supported")
+    every_day = update.startswith("timestep")
+    days = 1 if every_day else int(round(float(frequency or 20)))
+    return ("detached" if disabled[0] else "all"), days
+
+
 def _compile_one_general_building(
     idf_text: str,
     bldg_id: str,
@@ -436,6 +701,9 @@ def _compile_one_general_building(
     compute_shading: bool = True,
     shading_device: str = "auto",
     periodic_shadow_days: int = 20,
+    self_shading: bool = True,
+    horizon_shading: bool = True,
+    rain_wetting: bool = True,
 ) -> dict[str, Any]:
     """Compile a single arbitrary S0/S1/S2a/S3/S2b IDF into intermediate dicts."""
     rung, check = check_general_subset(idf_text)
@@ -563,6 +831,9 @@ def _compile_one_general_building(
         for o in by_type.get("SURFACEPROPERTY:OTHERSIDECOEFFICIENTS", [])
     }
 
+    # OpenUBEM:SolarMethod asks for the EnergyPlus angular data of each glazing.
+    energyplus_glazing_data = bool(by_type.get("OPENUBEM:SOLARMETHOD"))
+
     # Index zones
     zone_objs = by_type["ZONE"]
     zone_key_to_local: dict[str, int] = {}
@@ -581,6 +852,9 @@ def _compile_one_general_building(
                 "cen_accum": np.zeros(3, dtype=np.float64),
                 "gross_area_sum": 0.0,
                 "computed_floor_area": 0.0,
+                "ext_wall_gross_area": 0.0,
+                "skin": (0.0, 0.0),
+                "no_cooling_coil": False,
                 "z_min": 1.0e9,
                 "z_max": -1.0e9,
             }
@@ -674,6 +948,8 @@ def _compile_one_general_building(
         zdata["z_max"] = max(zdata["z_max"], float(verts[:, 2].max()))
         if sclass == SURF_FLOOR:
             zdata["computed_floor_area"] += gross_area
+        if sclass == SURF_WALL and boundary == BOUND_OUTDOORS:
+            zdata["ext_wall_gross_area"] += gross_area
 
         sub_recs: list[dict[str, Any]] = []
         sub_area = 0.0
@@ -703,21 +979,26 @@ def _compile_one_general_building(
 
             if ftype == "window":
                 g_key = cons_layers[fcons_key][0]
-                win_tuple = win_optics_cache.get(g_key)
+                win_tuple, win_curve = win_optics_cache.get(g_key, (None, None))
                 if win_tuple is None:
                     fu, fshgc = glass_map[g_key]
                     fscon = float(simple_glazing_layer_conductance(fu, xp=np))
                     t_n, _, a_n = simple_glazing_normal_optics(fu, fshgc)
                     t_norm = float(t_n)
                     a_norm = float(a_n)
+                    diff_t, diff_a, win_curve = (
+                        energyplus_glazing(fu, fshgc)
+                        if energyplus_glazing_data
+                        else (0.887, 0.946, _DEFAULT_WINDOW_CURVE)
+                    )
                     win_tuple = (
                         fscon,
                         t_norm,
                         a_norm,
-                        0.887 * t_norm,
-                        0.946 * a_norm,
+                        diff_t * t_norm,
+                        diff_a * a_norm,
                     )
-                    win_optics_cache[g_key] = win_tuple
+                    win_optics_cache[g_key] = (win_tuple, win_curve)
                 sub_recs.append(
                     {
                         "name": fname,
@@ -747,6 +1028,7 @@ def _compile_one_general_building(
                         "air_sky_split": f_airsky,
                         "osc": (0.0, 0.0, 0.0, 0.0),
                         "win": win_tuple,
+                        "win_curve": win_curve,
                         "modal": None,
                     }
                 )
@@ -879,6 +1161,8 @@ def _compile_one_general_building(
         zd["gain_conv_hr"] = np.zeros(8760, dtype=np.float64)
         zd["gain_rad_hr"] = np.zeros(8760, dtype=np.float64)
         zd["vent_flow_hr"] = np.zeros(8760, dtype=np.float64)
+        zd["design_people"] = 0.0
+        zd["sys"] = None
         zd["lights_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["equip_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["gas_equip_w_hr"] = np.zeros(8760, dtype=np.float64)
@@ -968,6 +1252,7 @@ def _compile_one_general_building(
             n_ppl = zd["floor_area"] / max(app, 1.0e-6)
         else:
             n_ppl = _float_field(ppl, 4, 0.0)
+        zd["design_people"] += n_ppl
         occ_sch = _resolve_hourly_schedule(
             _field(ppl, 2), const_scheds, compact_scheds, file_scheds, search_dirs, 1.0
         )
@@ -999,12 +1284,8 @@ def _compile_one_general_building(
         elif meth == "flow/area":
             flow = _float_field(obj, 5, 0.0) * zd["floor_area"]
         elif meth == "flow/exteriorwallarea":
-            ext_wall_area = sum(
-                s["area"]
-                for s in zd["surfaces"]
-                if s["boundary"] == BOUND_OUTDOORS and s["surf_class"] == SURF_WALL
-            )
-            flow = _float_field(obj, 6, 0.0) * ext_wall_area
+            # EnergyPlus uses the gross wall area, windows and doors included.
+            flow = _float_field(obj, 6, 0.0) * zd["ext_wall_gross_area"]
         elif meth == "flow/exteriorarea":
             ext_area = sum(
                 s["area"]
@@ -1015,6 +1296,15 @@ def _compile_one_general_building(
         else:
             flow = 0.0
         zd["vent_flow_hr"] += flow * sched
+
+    # Tank skin losses of a water heater standing in the zone: UA * (T_tank - T_zone)
+    for skin in by_type.get("OPENUBEM:ZONESKINLOSS", []):
+        zkey = _field(skin, 0).casefold()
+        if zkey not in zone_key_to_local:
+            continue
+        zd = zones_data[zone_key_to_local[zkey]]
+        ua, t_tank = _float_field(skin, 1), _float_field(skin, 2)
+        zd["skin"] = (zd["skin"][0] + ua, zd["skin"][1] + ua * t_tank)
 
     # Thermostats & IdealLoads per zone
     dual_sp: dict[str, tuple[str, str]] = {
@@ -1068,6 +1358,27 @@ def _compile_one_general_building(
             zd["heat_sp_hr"] = np.full(8760, 20.0, dtype=np.float64)
             zd["cool_sp_hr"] = np.full(8760, 50.0, dtype=np.float64)
 
+    _zone_systems(
+        by_type.get("OPENUBEM:ZONEOUTDOORAIR", []),
+        zones_data,
+        zone_key_to_local,
+        lambda name, default: _resolve_hourly_schedule(
+            name, const_scheds, compact_scheds, file_scheds, search_dirs, default
+        ),
+    )
+
+    for obj in by_type.get("OPENUBEM:ZONENOCOOLING", []):
+        zkey = _field(obj, 0).casefold()
+        if zkey in zone_key_to_local:
+            zd = zones_data[zone_key_to_local[zkey]]
+            zd["no_cooling_coil"] = True
+            # With a system the flag is applied after sizing: EnergyPlus still sizes
+            # the supply flow on the cooling design load.
+            if zd["sys"] is None:
+                zd["has_cooling"] = 0
+            else:
+                zd["sys"]["no_cooling_coil"] = True
+
     # Exterior shading (S3): gather Shading:Site:Detailed + Shading:Building:Detailed
     shdg_objs = by_type.get("SHADING:SITE:DETAILED", []) + by_type.get(
         "SHADING:BUILDING:DETAILED", []
@@ -1088,7 +1399,36 @@ def _compile_one_general_building(
     n_b_surfs = len(all_surfs)
     sunlit_hr: np.ndarray | None = None
     dif_sky = np.ones(n_b_surfs, dtype=np.float64)
-    if compute_shading and occluders and weather.solcos_x is not None:
+    dif_horizon = np.ones(n_b_surfs, dtype=np.float64)
+    ep_exterior = self_shading or horizon_shading
+    if compute_shading and ep_exterior and weather.solcos_x is not None:
+        casters, frequency = _exterior_shadow_inputs(by_type, sol_dist)
+        if casters:
+            own = [
+                s for s in all_surfs
+                if self_shading and casters == "all" and s["boundary"] == BOUND_OUTDOORS
+            ]
+            mid = sph // 2
+            sunlit_hr, dif_sky, horiz = compute_building_shadows(
+                [s["verts"] for s in all_surfs],
+                np.stack([s["normal"] for s in all_surfs], axis=0),
+                np.asarray([s["sun_exposed"] for s in all_surfs], dtype=bool),
+                occluders,
+                np.stack(
+                    [c[mid::sph] for c in (weather.solcos_x, weather.solcos_y, weather.solcos_z)],
+                    axis=1,
+                ),
+                building_verts=[s["verts"] for s in own],
+                building_normals=[s["normal"] for s in own],
+                periodic_days=frequency,
+                n_grid=SHADOW_SAMPLE_GRID,
+                device=shading_device,
+            )
+            if horizon_shading:
+                dif_horizon = horiz
+            if np.all(sunlit_hr == 1.0) and np.all(dif_sky == 1.0) and np.all(dif_horizon == 1.0):
+                sunlit_hr = None
+    elif compute_shading and occluders and weather.solcos_x is not None:
         # Use explicit Shading:Site:Detailed & Shading:Building:Detailed occluders only
         # (never include coplanar host walls which would self-occlude their own windows).
         all_occ = list(occluders)
@@ -1124,6 +1464,9 @@ def _compile_one_general_building(
         "zones": zones_data,
         "sunlit_hr": sunlit_hr,
         "dif_sky": dif_sky,
+        "dif_horizon": dif_horizon,
+        "rain_wetting": rain_wetting
+        and _field(rp_objs[0] if rp_objs else ParsedIdfObject("RUNPERIOD", []), 11, "Yes").casefold() != "no",
     }
 
 
@@ -1138,6 +1481,9 @@ def compile_general_batch(
     shading_device: str = "auto",
     periodic_shadow_days: int = 5,
     max_workers: int = 8,
+    self_shading: bool = True,
+    horizon_shading: bool = True,
+    rain_wetting: bool = True,
 ) -> GeneralBatch:
     """Compile a batch of arbitrary S0/S1/S2a/S3/S2b IDFs in parallel into flat CSR."""
     n_bldg = len(idf_paths)
@@ -1160,6 +1506,9 @@ def compile_general_batch(
             compute_shading=compute_shading,
             shading_device=eff_sh_dev,
             periodic_shadow_days=periodic_shadow_days,
+            self_shading=self_shading,
+            horizon_shading=horizon_shading,
+            rain_wetting=rain_wetting,
         )
 
     if n_bldg > 1 and max_workers > 1:
@@ -1219,6 +1568,7 @@ def pack_compiled_general_buildings(
     zone_floor_area_sw = np.zeros(z_total, dtype=np.float32)
     zone_floor_alpha_eff = np.zeros(z_total, dtype=np.float32)
     zone_total_eps_area = np.zeros(z_total, dtype=np.float32)
+    zone_skin = np.zeros(z_total * 2, dtype=np.float32)
     bldg_lights_w_hr = np.zeros((n_bldg, 8760), dtype=np.float32)
     bldg_equip_w_hr = np.zeros((n_bldg, 8760), dtype=np.float32)
     bldg_gas_equip_w_hr = np.zeros((n_bldg, 8760), dtype=np.float32)
@@ -1258,6 +1608,7 @@ def pack_compiled_general_buildings(
     surf_a_norm = np.zeros(s_total, dtype=np.float32)
     surf_tau_diff = np.zeros(s_total, dtype=np.float32)
     surf_abs_diff = np.zeros(s_total, dtype=np.float32)
+    surf_win_curve = np.zeros((s_total, 12), dtype=np.float32)
 
     surf_n_modes = np.zeros(s_total, dtype=np.int32)
     surf_ctf_out0 = np.zeros(s_total, dtype=np.float32)
@@ -1282,6 +1633,7 @@ def pack_compiled_general_buildings(
         for item in compiled
     )
     surf_dif_sky_shdg = np.ones(s_total, dtype=np.float32)
+    surf_dif_hor_shdg = np.ones(s_total, dtype=np.float32)
     surf_sunlit_u8 = (
         np.full((s_total, 8760), 255, dtype=np.uint8)
         if any_shading
@@ -1383,7 +1735,11 @@ def pack_compiled_general_buildings(
                 surf_height[si] = s["height"]
                 surf_roughness_mult[si] = s["roughness_mult"]
                 surf_sun_exposed[si] = 1 if s["sun_exposed"] else 0
-                surf_wind_exposed[si] = 1 if s["wind_exposed"] else 0
+                surf_wind_exposed[si] = (
+                    (WIND_EXPOSED_WETTABLE if item.get("rain_wetting") else 1)
+                    if s["wind_exposed"]
+                    else 0
+                )
                 surf_solar_abs_out[si] = s["solar_abs_out"]
                 surf_solar_abs_in[si] = s["solar_abs_in"]
                 surf_eps_in[si] = s["eps_in"]
@@ -1395,6 +1751,7 @@ def pack_compiled_general_buildings(
                 surf_air_sky_split[si] = s["air_sky_split"]
                 surf_osc_c_const[si], surf_osc_t_const[si], surf_osc_c_out[si], surf_osc_c_zone[si] = s["osc"]
                 surf_scon[si], surf_t_norm[si], surf_a_norm[si], surf_tau_diff[si], surf_abs_diff[si] = s["win"]
+                surf_win_curve[si] = s.get("win_curve", _DEFAULT_WINDOW_CURVE)
 
                 mc = s["modal"]
                 if mc is not None:
@@ -1429,6 +1786,8 @@ def pack_compiled_general_buildings(
 
                 d_sky = float(item["dif_sky"][bldg_s_local])
                 surf_dif_sky_shdg[si] = d_sky
+                if item.get("dif_horizon") is not None:
+                    surf_dif_hor_shdg[si] = float(item["dif_horizon"][bldg_s_local])
                 # EnergyPlus shades exterior LWR to sky by DifShdgRatioIsoSky;
                 # obstructed sky fraction radiates to surrounding surfaces at T_air.
                 if s["sun_exposed"] and d_sky < 0.9999:
@@ -1441,6 +1800,7 @@ def pack_compiled_general_buildings(
             zone_floor_area_sw[zi] = float(flr_a)
             zone_floor_alpha_eff[zi] = float(flr_aa / flr_a) if flr_a > 1.0e-6 else 0.7
             zone_total_eps_area[zi] = float(max(tot_ea, 1.0e-6))
+            zone_skin[2 * zi : 2 * zi + 2] = zd["skin"]
 
         if any_shading:
             bldg_s0 = int(surf_offset[bi])
@@ -1469,7 +1829,29 @@ def pack_compiled_general_buildings(
         else np.zeros(0, dtype=np.float32)
     )
 
+    zone_sys = None
+    zone_sys_info = [zd["sys"] for item in compiled for zd in item["zones"]]
+    if any(info is not None for info in zone_sys_info):
+        zone_sys = np.zeros((z_total, SYS_STRIDE), dtype=np.float32)
+        for z, info in enumerate(zone_sys_info):
+            if info is None:
+                continue
+            zone_sys[z, :SYS_HDR] = (
+                info["type"],
+                info["econ"],
+                0.0,
+                info["min_frac"],
+                info["t_cool"],
+                info["t_heat"],
+                info["pws"],
+                0.0,
+            )
+            zone_sys[z, SYS_HDR : SYS_HDR + 8760] = info["oa_hr"]
+            zone_sys[z, SYS_HDR + 8760 :] = info["fan_hr"]
+
     return GeneralBatch(
+        zone_sys=zone_sys,
+        zone_sys_info=zone_sys_info if zone_sys is not None else None,
         batch_size=n_bldg,
         n_zones_total=z_total,
         n_surfs_total=s_total,
@@ -1506,6 +1888,7 @@ def pack_compiled_general_buildings(
         zone_floor_area_sw=zone_floor_area_sw,
         zone_floor_alpha_eff=zone_floor_alpha_eff,
         zone_total_eps_area=zone_total_eps_area,
+        zone_skin=zone_skin,
         surf_zone_idx=surf_zone_idx,
         surf_class=surf_class,
         surf_boundary=surf_boundary,
@@ -1541,6 +1924,7 @@ def pack_compiled_general_buildings(
         surf_a_norm=surf_a_norm,
         surf_tau_diff=surf_tau_diff,
         surf_abs_diff=surf_abs_diff,
+        surf_win_curve=surf_win_curve.ravel(),
         surf_n_modes=surf_n_modes,
         surf_ctf_out0=surf_ctf_out0,
         surf_ctf_cross0=surf_ctf_cross0,
@@ -1561,6 +1945,7 @@ def pack_compiled_general_buildings(
         script_f_sigma=script_f_sigma,
         has_shading=1 if any_shading else 0,
         surf_dif_sky_shdg=surf_dif_sky_shdg,
+        surf_dif_hor_shdg=surf_dif_hor_shdg,
         surf_sunlit_u8=surf_sunlit_u8,
         bldg_lights_w_hr=bldg_lights_w_hr,
         bldg_equip_w_hr=bldg_equip_w_hr,

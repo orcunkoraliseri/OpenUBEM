@@ -37,7 +37,17 @@ from openubem.gpusim.retrofit_patch import (
     compute_building_retrofit_deltas,
 )
 from openubem.gpusim.subset import parse_expidf
-from openubem.gpusim.us_adapter import adapt_us_idf_for_gpusim
+from openubem.gpusim.us_adapter import (
+    adapt_us_idf_for_gpusim,
+    apply_retrofit_measures_to_idf_text,
+)
+from openubem.gpusim.us_other_energy import (
+    KEY_EUI_COLUMNS,
+    classify_system_type,
+    compute_other_energy,
+    format_t27_table,
+    score_physics_against_key,
+)
 from openubem.gpusim.weather import WeatherSeries, load_epw_weather
 from openubem.results.carbon import compute_gwp
 from openubem.scenarios.campaign import build_full_factorial_campaign
@@ -1477,6 +1487,398 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
     )
 
 
+_SOURCE_IDF_DIRS: dict[str, str] = {
+    "base": "t07_resim_2026-09-09",
+    "open35": "open35_resim_2026-09-30_full",
+    "open38": "open38_fix_rerun_2026-09-30_full",
+}
+
+
+def _resolve_physics_idf(
+    stem: str, city: str, source: str, idf_root: Path
+) -> Path:
+    """Resolve raw IDF path for a key row under ``idf_root``."""
+    direct_root = idf_root / f"{stem}.idf"
+    if direct_root.is_file():
+        return direct_root
+    src_dir = _SOURCE_IDF_DIRS.get(source)
+    if src_dir is not None:
+        idfs_dir = idf_root / src_dir / "idfs"
+        cand = idfs_dir / f"{stem}.idf"
+        if cand.is_file():
+            return cand
+        hits = sorted(idfs_dir.glob(f"*__{city}_*__{stem}.idf"))
+        if len(hits) > 1:
+            auto_hits = [h for h in hits if h.name.startswith("auto__")]
+            if auto_hits:
+                hits = auto_hits
+        if len(hits) == 1:
+            return hits[0]
+    raise FileNotFoundError(
+        f"Missing IDF for stem={stem!r}, city={city!r}, source={source!r} "
+        f"under {idf_root}"
+    )
+
+
+def _run_batch_with_temps(
+    batch: GeneralBatch,
+    site_weathers: list[WeatherSeries],
+    backend: str,
+    *,
+    max_workers: int,
+) -> GeneralSimResult:
+    """Run one packed ``GeneralBatch`` while recording zone temperatures."""
+    if backend == "cuda":
+        return run_general_cuda(
+            batch, site_weathers, record_zone_temp=True, zone_parallel=True
+        )
+    return run_general_host(
+        batch, site_weathers, record_zone_temp=True, max_workers=max_workers
+    )
+
+
+def _zone_hourly_temps(
+    res: GeneralSimResult, z_start: int, z_end: int, sph: int
+) -> dict[str, np.ndarray]:
+    """Extract hourly mean air temperature C per zone from a ``GeneralSimResult``."""
+    if res.zone_mean_air_temp_c is None:
+        return {}
+    out: dict[str, np.ndarray] = {}
+    for zi in range(z_start, z_end):
+        arr = np.asarray(res.zone_mean_air_temp_c[zi], dtype=np.float64)
+        if arr.size > 8760 and arr.size % 8760 == 0:
+            hr = arr.reshape(8760, arr.size // 8760).mean(axis=1)
+        elif arr.size == 8760:
+            hr = arr
+        elif sph > 1 and arr.size == 8760 * sph:
+            hr = arr.reshape(8760, sph).mean(axis=1)
+        else:
+            hr = np.resize(arr, 8760)
+        out[res.zone_names[zi]] = hr
+    return out
+
+
+def _case_row_from_sim(
+    cell_name: str,
+    stem: str,
+    archetype: str,
+    system_type: str,
+    city: str,
+    floor_area_m2: float,
+    raw_idf_text: str,
+    b_idx: int,
+    z_start: int,
+    z_end: int,
+    res: GeneralSimResult,
+    weather_hr: WeatherSeries,
+    cop_table: dict[str, dict[str, object]],
+    sim_sph: int = 6,
+) -> dict[str, object]:
+    """Build one ``check-physics`` output row with the key's end-use names."""
+    area = max(float(floor_area_m2), 1.0e-6)
+    entry = cop_table.get(archetype, cop_table["OpenUBEMUnknown"])
+    cool_cop = float(entry.get("cooling_cop") or 3.0)
+    raw_eff = entry.get("heating_efficiency")
+    htg_eff = float(raw_eff) if raw_eff is not None else 0.8
+
+    heat_th_kwh = float(np.sum(res.hourly_heating_j[b_idx]) / 3.6e6)
+    cool_th_kwh = (
+        float(np.sum(res.hourly_cooling_j[b_idx]) / 3.6e6)
+        if res.hourly_cooling_j is not None
+        else 0.0
+    )
+    heating_eui = (heat_th_kwh / max(htg_eff, 1.0e-6)) / area
+    cooling_eui = (cool_th_kwh / max(cool_cop, 1.0e-6)) / area
+    fans_eui = 0.0
+    pumps_eui = 0.0
+
+    z_temps = _zone_hourly_temps(res, z_start, z_end, sim_sph)
+    other = compute_other_energy(raw_idf_text, weather_hr, zone_temps_c=z_temps)
+    oe = other.to_eui_dict(area)
+
+    total_eui = (
+        heating_eui
+        + cooling_eui
+        + fans_eui
+        + pumps_eui
+        + oe["lighting_eui_kwh_m2"]
+        + oe["equipment_eui_kwh_m2"]
+        + oe["dhw_eui_kwh_m2"]
+        + oe["cooking_eui_kwh_m2"]
+        + oe["refrigeration_eui_kwh_m2"]
+        + oe["elevators_eui_kwh_m2"]
+        + oe["exterior_lighting_eui_kwh_m2"]
+        + oe["exterior_equipment_eui_kwh_m2"]
+        + oe["humidification_eui_kwh_m2"]
+        + oe["heat_recovery_eui_kwh_m2"]
+        + oe["generators_eui_kwh_m2"]
+    )
+    return {
+        "cell": cell_name,
+        "stem": stem,
+        "archetype": archetype,
+        "system_type": system_type,
+        "city": city,
+        "floor_area_m2": floor_area_m2,
+        "total_eui_kwh_m2": total_eui,
+        "heating_eui_kwh_m2": heating_eui,
+        "cooling_eui_kwh_m2": cooling_eui,
+        "fans_eui_kwh_m2": fans_eui,
+        "pumps_eui_kwh_m2": pumps_eui,
+        "heat_rejection_eui_kwh_m2": oe["heat_rejection_eui_kwh_m2"],
+        "lighting_eui_kwh_m2": oe["lighting_eui_kwh_m2"],
+        "equipment_eui_kwh_m2": oe["equipment_eui_kwh_m2"],
+        "dhw_eui_kwh_m2": oe["dhw_eui_kwh_m2"],
+        "dhw_elec_eui_kwh_m2": oe["dhw_elec_eui_kwh_m2"],
+        "dhw_gas_eui_kwh_m2": oe["dhw_gas_eui_kwh_m2"],
+        "dhw_district_eui_kwh_m2": oe["dhw_district_eui_kwh_m2"],
+        "cooking_eui_kwh_m2": oe["cooking_eui_kwh_m2"],
+        "cooking_elec_eui_kwh_m2": oe["cooking_elec_eui_kwh_m2"],
+        "refrigeration_eui_kwh_m2": oe["refrigeration_eui_kwh_m2"],
+        "refrigeration_lumped_eui_kwh_m2": oe["refrigeration_lumped_eui_kwh_m2"],
+        "elevators_eui_kwh_m2": oe["elevators_eui_kwh_m2"],
+        "exterior_lighting_eui_kwh_m2": oe["exterior_lighting_eui_kwh_m2"],
+        "exterior_equipment_eui_kwh_m2": oe["exterior_equipment_eui_kwh_m2"],
+    }
+
+
+def run_check_physics(args: argparse.Namespace) -> None:
+    """Run physics verification against the EnergyPlus answer key and print T27."""
+    if args.half == "heldout" and not args.final:
+        raise InputError("--half heldout is allowed only together with --final")
+
+    key_path = (
+        Path(args.key)
+        if args.key
+        else (REPO_ROOT / "scratchpad/us_key.csv")
+    )
+    if not key_path.is_file():
+        raise FileNotFoundError(f"Missing EnergyPlus answer key: {key_path}")
+
+    raw_key = pd.read_csv(key_path, dtype={"cell": str, "stem": str, "half": str})
+    key_df = raw_key[raw_key["half"] == args.half].copy()
+    if args.stems:
+        stem_set = {str(s) for s in args.stems}
+        key_df = key_df[key_df["stem"].isin(stem_set)].copy()
+    if args.cells:
+        cell_set = {str(c) for c in args.cells}
+        key_df = key_df[key_df["cell"].isin(cell_set)].copy()
+    if args.max_buildings is not None:
+        keep_stems = list(dict.fromkeys(key_df["stem"].tolist()))[: args.max_buildings]
+        key_df = key_df[key_df["stem"].isin(set(keep_stems))].copy()
+    if key_df.empty:
+        raise ValueError("No answer-key rows matched the requested filters")
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cases_csv = out_dir / "check_physics_cases.csv"
+    t27_txt = out_dir / "check_physics_t27.txt"
+
+    if args.pred_csv:
+        pred_df = pd.read_csv(args.pred_csv, dtype={"cell": str, "stem": str})
+        valid_pairs = set(zip(key_df["cell"], key_df["stem"]))
+        mask = [
+            (c, s) in valid_pairs
+            for c, s in zip(pred_df["cell"], pred_df["stem"])
+        ]
+        pred_df = pred_df[mask].copy()
+        pred_df.to_csv(cases_csv, index=False)
+        score = score_physics_against_key(pred_df, key_df)
+        report = format_t27_table(score)
+        t27_txt.write_text(report + "\n", encoding="utf-8")
+        print(report, flush=True)
+        return
+
+    if not args.idf_root:
+        raise InputError("--idf-root is required when --pred-csv is not provided")
+    idf_root = Path(args.idf_root)
+
+    base_meta = key_df.drop_duplicates(subset=["stem"], keep="first")
+    selected_cells = list(dict.fromkeys(key_df["cell"].tolist()))
+    if "baseline" in selected_cells:
+        selected_cells = ["baseline", *[c for c in selected_cells if c != "baseline"]]
+
+    campaign_map = {c.name: c for c in build_full_factorial_campaign()}
+    for cname in selected_cells:
+        if cname not in campaign_map:
+            raise ValueError(f"Unknown scenario cell {cname!r}")
+
+    measure_specs = load_measures()
+    extra_weather_dirs = [Path(d) for d in (args.weather_dir or [])]
+    if (idf_root / "t07_resim_2026-09-09" / "weather").is_dir():
+        extra_weather_dirs.append(idf_root / "t07_resim_2026-09-09" / "weather")
+    epw_paths = _resolve_epw_paths(
+        base_meta["epw_name"].tolist(), extra_weather_dirs
+    )
+    weather_6 = {
+        name: load_epw_weather(path, steps_per_hour=6)
+        for name, path in epw_paths.items()
+    }
+    weather_1 = {
+        name: load_epw_weather(path, steps_per_hour=1)
+        for name, path in epw_paths.items()
+    }
+
+    records: list[BuildingRecord] = []
+    raw_by_stem: dict[str, str] = {}
+    sys_by_stem: dict[str, str] = {}
+    for row in base_meta.itertuples(index=False):
+        idf_path = _resolve_physics_idf(
+            str(row.stem), str(row.city), str(row.source), idf_root
+        )
+        raw_bytes = idf_path.read_bytes()
+        raw_txt = raw_bytes.decode("utf-8", errors="replace")
+        adapted_txt, _ = adapt_us_idf_for_gpusim(raw_txt)
+        raw_by_stem[str(row.stem)] = raw_txt
+        sys_by_stem[str(row.stem)] = classify_system_type(raw_txt)
+        records.append(
+            BuildingRecord(
+                cell="key",
+                city=str(row.city),
+                osm_id=str(row.stem),
+                stem=str(row.stem),
+                archetype_id=str(row.archetype),
+                floor_area_m2=float(row.floor_area_m2),
+                epw_name=str(row.epw_name),
+                idf_text=adapted_txt,
+                idf_source=str(row.source),
+                idf_sha256=hashlib.sha256(raw_bytes).hexdigest(),
+                idf_file=str(idf_path),
+            )
+        )
+
+    backend = _select_backend(args.device)
+    cop_table = _load_cop_table()
+    eff_workers = max(1, int(args.workers))
+    batch_size = max(1, int(args.batch_size))
+    needed_pairs = set(zip(key_df["cell"], key_df["stem"]))
+    case_rows: list[dict[str, object]] = []
+    non_baseline_cells = [campaign_map[c] for c in selected_cells if c != "baseline"]
+
+    for start in range(0, len(records), batch_size):
+        chunk = records[start : start + batch_size]
+        compiled, deltas_list = _compile_chunk(
+            chunk,
+            weather_6,
+            pool=None,
+            compute_shading=not args.no_shading,
+            measure_specs=measure_specs if non_baseline_cells else None,
+        )
+        weathers = [weather_6[rec.epw_name] for rec in chunk]
+        site_weathers, site_indices = deduplicate_weather(weathers, len(chunk))
+        base_batch = pack_compiled_general_buildings(
+            compiled,
+            site_indices,
+            building_ids=[r.stem for r in chunk],
+        )
+        res_b = _run_batch_with_temps(
+            base_batch, site_weathers, backend, max_workers=eff_workers
+        )
+        zone_ranges: list[tuple[int, int]] = []
+        z_cursor = 0
+        for comp in compiled:
+            nz = len(comp["zones"])
+            zone_ranges.append((z_cursor, z_cursor + nz))
+            z_cursor += nz
+
+        base_rows_by_stem: dict[str, dict[str, object]] = {}
+        for idx, rec in enumerate(chunk):
+            z0, z1 = zone_ranges[idx]
+            row_b = _case_row_from_sim(
+                "baseline",
+                rec.stem,
+                rec.archetype_id,
+                sys_by_stem[rec.stem],
+                rec.city,
+                rec.floor_area_m2,
+                raw_by_stem[rec.stem],
+                idx,
+                z0,
+                z1,
+                res_b,
+                weather_1[rec.epw_name],
+                cop_table,
+                sim_sph=weather_6[rec.epw_name].steps_per_hour,
+            )
+            base_rows_by_stem[rec.stem] = row_b
+            if ("baseline", rec.stem) in needed_pairs:
+                case_rows.append(row_b)
+
+        for scell in non_baseline_cells:
+            patched_batch, changed_idx = apply_scenario_patch_to_batch(
+                base_batch, deltas_list, scell.measure_ids
+            )
+            res_s = (
+                _run_batch_with_temps(
+                    patched_batch, site_weathers, backend, max_workers=eff_workers
+                )
+                if changed_idx
+                else res_b
+            )
+            changed_set = set(changed_idx)
+            for idx, rec in enumerate(chunk):
+                if (scell.name, rec.stem) not in needed_pairs:
+                    continue
+                if idx not in changed_set:
+                    unchanged_row = dict(base_rows_by_stem[rec.stem])
+                    unchanged_row["cell"] = scell.name
+                    case_rows.append(unchanged_row)
+                    continue
+                cell_raw, _ = apply_retrofit_measures_to_idf_text(
+                    raw_by_stem[rec.stem],
+                    scell.measure_ids,
+                    rec.archetype_id,
+                    measure_specs,
+                )
+                z0, z1 = zone_ranges[idx]
+                case_rows.append(
+                    _case_row_from_sim(
+                        scell.name,
+                        rec.stem,
+                        rec.archetype_id,
+                        sys_by_stem[rec.stem],
+                        rec.city,
+                        rec.floor_area_m2,
+                        cell_raw,
+                        idx,
+                        z0,
+                        z1,
+                        res_s,
+                        weather_1[rec.epw_name],
+                        cop_table,
+                        sim_sph=weather_6[rec.epw_name].steps_per_hour,
+                    )
+                )
+
+    pred_df = pd.DataFrame(case_rows)
+    col_order = [
+        "cell",
+        "stem",
+        "archetype",
+        "system_type",
+        "city",
+        "floor_area_m2",
+        *KEY_EUI_COLUMNS,
+        "dhw_eui_kwh_m2",
+        "dhw_elec_eui_kwh_m2",
+        "dhw_gas_eui_kwh_m2",
+        "dhw_district_eui_kwh_m2",
+        "cooking_eui_kwh_m2",
+        "cooking_elec_eui_kwh_m2",
+        "refrigeration_eui_kwh_m2",
+        "refrigeration_lumped_eui_kwh_m2",
+        "elevators_eui_kwh_m2",
+        "exterior_lighting_eui_kwh_m2",
+        "exterior_equipment_eui_kwh_m2",
+    ]
+    pred_df = pred_df[[c for c in col_order if c in pred_df.columns]]
+    pred_df.to_csv(cases_csv, index=False)
+    score = score_physics_against_key(pred_df, key_df)
+    report = format_t27_table(score)
+    t27_txt.write_text(report + "\n", encoding="utf-8")
+    print(report, flush=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI argument parser for ``us_gpusim_runner``."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1491,6 +1893,10 @@ def build_parser() -> argparse.ArgumentParser:
         (
             "check-inputs",
             REPO_ROOT / "openubem/outputs/comparisons/gpusim_us_input_check",
+        ),
+        (
+            "check-physics",
+            REPO_ROOT / "openubem/outputs/comparisons/gpusim_us_physics_check",
         ),
     ):
         sp = sub.add_parser(cmd_name)
@@ -1514,6 +1920,16 @@ def build_parser() -> argparse.ArgumentParser:
         if cmd_name == "retrofit-scenarios":
             sp.add_argument("--scenario-cells", nargs="*", default=None)
             sp.add_argument("--resume", action="store_true")
+        if cmd_name == "check-physics":
+            sp.add_argument("--key", type=str, default=None)
+            sp.add_argument(
+                "--half",
+                choices=("dev", "heldout"),
+                default="dev",
+            )
+            sp.add_argument("--final", action="store_true")
+            sp.add_argument("--stems", nargs="*", default=None)
+            sp.add_argument("--pred-csv", type=str, default=None)
     return parser
 
 
@@ -1521,7 +1937,11 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.idf_source == CASE_LIST_SOURCE and not args.idf_root:
+    if (
+        args.command != "check-physics"
+        and args.idf_source == CASE_LIST_SOURCE
+        and not args.idf_root
+    ):
         parser.error("--idf-root is required (except with --idf-source legacy-archive)")
     try:
         if args.command == "hourly-pilot":
@@ -1530,6 +1950,8 @@ def main(argv: list[str] | None = None) -> int:
             run_retrofit_scenarios(args)
         elif args.command == "check-inputs":
             run_check_inputs(args)
+        elif args.command == "check-physics":
+            run_check_physics(args)
         else:
             return 2
     except (FileNotFoundError, InputError) as exc:

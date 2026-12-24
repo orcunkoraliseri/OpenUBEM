@@ -264,6 +264,127 @@ Common rules for T15 and T16: no EnergyPlus run of any kind, local or remote; no
 #### T21 — The Colab run
 - **What:** repack the code, a timed sample first (200 buildings x 8 cells on a T4), then the full 8,139 x 8. Report the measured time, never a guess. Stop the runtime right after.
 
+### Part G — all remaining runs on GPU + Rust (owner decision, 2026-12-24)
+
+**Owner's decision (2026-12-24):** all simulations, U.S. and European, run on our own GPU + Rust engine (`openubem/gpusim`), developed on macOS and run on a Windows NVIDIA workstation. This replaces the Colab EnergyPlus route (T10) and lifts the ban on the fast U.S. run once CP-10 passes. It is an owner exception to the rule "every reported kWh comes from EnergyPlus meters": every table made this way must name the engine and carry its measured error against EnergyPlus. Fitted multipliers stay forbidden.
+
+**Facts measured 2026-12-24 (manager):**
+- European homes: subset check accepts 61 of 61 sampled bundle files (60 `S2b`, 1 `S3`). 24 homes (3 per city, files under 1.5 MB) through `run_general_host` against EnergyPlus: heating pooled -3.09 % (roofs without sun), -3.38 % (roofs with sun); median absolute error 2.7 %; worst -7.7 %. Weakest cities Budapest (-5.8 to -7.7 %) and Montréal (-4.4 to -5.7 %). Roof change: EnergyPlus -4.43 %, engine -4.72 %. The older M8 figure (-6.88 %) rebuilt geometry from layouts, did not read the IDF files, and is not comparable.
+- U.S. systems, 8,811 files: Unitary 3,965; UnitaryHeatPump:AirToAir 3,702; PackagedVAV 647; VAV 383; FanCoil 67; WaterToAirHeatPump 32; PTAC 8; no template 7. The first four cover 98.7 %. 8,804 files ask for fresh air per person; 8,640 mention a dry-bulb economizer.
+- The kernel already reads an hourly ventilation flow per zone (`zone_vent_flow_hr`, `general_common.h:350`, `:781`, `:1380`). It has no economizer.
+- Answer key: `us_checkpoint_2026-12-24.tgz` holds 9,870 good EnergyPlus cases with roof sun (1,020 buildings with all 8 cells, 849 with some). The adopted table holds all 8,139 baselines without roof sun. European key: 160 homes in `tools/eus/res.csv`.
+- Left to run: 55,236 of 65,112 U.S. cases (median 268 m2) and 5,887 European homes.
+
+**Rules for Part G:** never mix engines inside one published table: the GPU run covers all 65,112 U.S. cases, and the EnergyPlus cases are used only to check it. Split the U.S. answer key once, by a hash of the building name, into a development half and a held-out half; tune and debug on the first only. New physics is off by default and must leave European results byte-identical. Copy no GPL code. Read EnergyPlus behaviour from its public documentation and source, and cite it. Cape Town and Bologna are excluded. Data bundles never enter git (public repo).
+
+#### T22 — European runner that reads the packed files
+- **What:** `scripts/gpusim/eu_gpusim_runner.py`, new. Reads the unpacked `eu_full` bundle (`cases.csv`, `idf/`, `schedules/`, `weather/`), exposes the roofs with the same rule as `eu_full_driver.py::expose_roofs` (lines 71-101), compiles, runs CUDA (`run_general_cuda`, `zone_parallel=True`) or `--device cpu` (`run_general_host`), and writes `res.csv` and `zones.csv` (heating kWh per zone).
+- **How:** options `--bundle`, `--out`, `--device auto|cuda|cpu`, `--names`, `--limit`, `--workers`, `--resume`, `--roof-sun 1|0`. Batches grouped by floor size, sized from free GPU memory (a 4 GB card must work). A home that does not compile is written with its reason, never skipped silently. Flushed `completed/total (XX.X%)`, elapsed, ETA and `progress.json`. Schedule paths such as `../../schedules/<stem>/x.csv` must resolve, on Windows too (`openubem/gpusim/schedules.py:28-47` finds only the file name in the given folders today). No absolute path in the code.
+- **Test:** `tests/gpusim/test_eu_gpusim_runner.py` on small synthetic input: resume gives the same file as an uninterrupted run; a failed home is listed; schedule lookup. Then `--device cpu` on the 160 answer-key homes, with and without roof sun, split into parts that run side by side (8 processor threads at most in total).
+
+#### T23 — Find the European -3 % 
+- **What:** on 6 homes (2 Budapest, 2 Montréal, 1 Madrid, 1 London) compare the heat flows of both tools one by one: fresh air and leakage, windows, walls, roof, ground, sun, inner gains, sky radiation, neighbour shade. Name the cause with numbers, then fix it in the physics. No correction factor.
+- **Amended after the T22 audit (2026-12-24):** 160 homes give -3.96 % pooled with roof sun. The gap is not the same everywhere: London -0.6 %, Lyon -1.5 %, Vienna -1.9 %, Budapest -9.2 %, Montréal -4.9 %. Budapest's worst homes are blocks of 24 to 72 zones; Montréal's are small detached homes, so expect more than one cause. **Step A:** read the code and test the engine alone, then write the EnergyPlus diagnostic files and stop. **Step B:** the manager runs them on Speed as one array. **Step C:** name the causes and fix them, after T24b is merged (same kernel file).
+- **Step A result (2026-12-24, engine only, not yet confirmed by EnergyPlus):** two causes. Rain is read but never used (`general_common.h:607-608`), and a building does not shade itself (`general_model.py:1310-1312`). With both, 160 homes go from -3.96 % to -0.87 % (Budapest -9.17 to -2.15, Montréal -4.92 to -1.46); homes within 2 % go from 61 to 137. Windows in rain are uncertain. Left over: Yerevan worst home -5.2 %, no cause yet. **Step B change:** Speed was unreachable (university VPN off), so the 32 deciding runs (8 homes: base, no rain, no exterior shadows, both) run on the Mac, 6 at a time; the other 48 cases of the 80 stay ready in case these do not settle it.
+
+#### T24 — Fresh air and economizer for the U.S. files
+- **What:** read the outdoor-air method and rates of every `HVACTemplate:Zone:*`, and the economizer and availability of its system, in `us_adapter.py` (lines 128-228 drop them today). Pass them to the engine; add the dry-bulb economizer to `general_common.h` so GPU and processor share one code path. Latent load of outdoor air included in cooling.
+- **Test:** one-zone hand calculation; no-fresh-air input byte-identical to today; European golden results unchanged.
+
+#### T24b — Keep zones in step on the graphics card (manager audit of T24, 2026-12-24). Blocks CP-9.
+- **Why:** `gen_run_zone_chunk_kernel` and `gen_warmup_zone_day_kernel` (`general_cuda.py`) let every zone run a full day (288 steps) alone, while `gen_step_zone` (`general_common.h`, `t_surf_out[s] = t_surf_in_prev[p]`) reads the neighbour zone's last inside temperature, which that zone overwrites at the end of each of its own steps. The result depends on which zone runs first. Older than T24. Used by the European and the U.S. runner (`zone_parallel=True`). The processor path is not affected, so all accuracy figures measured on the Mac stand; earlier card runs (M8, T20, T21) may carry it.
+- **What:** every zone reads its neighbours' values of the previous solver round, the same rule as the processor path, whatever the order (*corrected by the manager 2026-12-24; the first wording said "previous step", which differs from the processor path by up to 0.33 % a year*). Warm-up must also match the processor path for buildings with several zones. No change to the processor path or to results of single-zone buildings.
+- **Test (no card needed):** emulated kernels with zones run forward, backward and shuffled give the same result, equal to `run_general_host` within single-precision rounding, on multi-zone European and U.S. buildings. The same test fails on the code before the fix. Repeat on the real card in T28.
+
+#### T25 to T27 — U.S. heating and cooling systems: detailed plan (manager, 2026-12-24)
+
+This block replaces the short T25, T26 and T27 texts of the same day. Workers follow it exactly and stop on anything it leaves open.
+
+**Facts, measured 2026-12-24**
+- The files are almost uniform. Profile of 900 of 8,811 files: inside one system type every setting has one value, except cooling COP, heating efficiency, boiler type and reheat type. Capacities and flows are all `autosize`. Heat recovery, humidity control, return fans and baseboards are never used. Night cycle is always `StayOff`.
+- Development half, baseline, share of floor area: VAV 58 % (146 buildings), PackagedVAV 26 % (165), Unitary 7 % (290), WaterToAirHeatPump 6 % (17), UnitaryHeatPump 2 % (301), FanCoil 0.6 % (8), no template 0.04 % (1). **By energy the two VAV types decide the pooled result; by building count the two single-zone types do. Both must pass.**
+- EnergyPlus end uses, kWh/m² (heating / cooling / fans / pumps): VAV 13.5 / 20.0 / 27.2 / 7.4; PackagedVAV 16.7 / 16.9 / 26.4 / 0.3; Unitary 9.7 / 14.7 / 9.7 / 0; heat pump 25.0 / 19.7 / 11.5 / 0; water heat pump 0.3 / 20.3 / 4.3 / 4.1; fan coil 27.5 / 47.9 / 16.9 / 9.3. Hot water, lifts, cooking and refrigeration are further parts of the total (about 23 kWh/m² over the adopted fleet).
+- Expanded example per type (output of `ExpandObjects`, all curves and default values): scratch `t25plan/<hp|unitary|pvav|vav|fcu|wshp>/expanded.idf`; `t25plan/show.py <dir> <regex>` prints objects on one line.
+- **Reference runs:** scratch `usdiag/` holds 17 detailed EnergyPlus runs of development buildings (3 heat pump, 4 unitary of which 1 without cooling coil, 4 PackagedVAV, 3 VAV, 1 fan coil, 1 water heat pump, 1 without template), roofs exposed as in the key, hourly values of loads, nodes, fans, coils, boiler, chiller, tower, pumps and hot water in `out/<stem>/eplusout.sql`, autosized values in `eplusout.eio` (`Component Sizing Information`). Small buildings take about 6 s, so a worker may add up to 10 more development runs of buildings below 10 zones (`usdiag/one.sh`, 4 at a time). Never held-out buildings.
+- Worked example, `way_1005410330` (heat pump, Austin): fan 1.01857 m³/s x 622.5 Pa / 0.55575 = 1,141 W, runtime 0.2323, 2,321 kWh. Cooling coil 24,082 kWh of which 20,352 sensible, 5,243 kWh bought. Heating coil 5,176 kWh for 2,543 kWh plus 246 kWh defrost. Gas backup 301 kWh of heat. Cooling capacity 19,584 W, sensible ratio 0.7925, backup 14,666 W. A model that cannot reproduce these numbers is wrong.
+
+**Design decisions (final; do not reopen)**
+1. **Two stages.** First an *open-loop* Python model per system type: input is EnergyPlus's own hourly zone load, zone temperature and humidity, and weather; output is energy per end use. That tests the system alone, without errors from the rooms. Only a model that passes goes into the engine.
+2. **Then one shared C++ source** for card and processor: new headers `openubem/gpusim/backends/kernel/us_single_zone.h` and `us_vav.h`, called from `gen_step_building` and from the zone step of T24b. All energy is computed per time step in the kernel, not from hourly means afterwards. Python (`openubem/gpusim/us_systems.py`, `us_vav.py`) reads the files, holds curves, sizes the equipment.
+3. **Single-zone systems** (unitary, heat pump): solved inside the zone's own step. The fan cycles with the load (fan mode schedule is constant 0), fresh air enters only while it runs.
+4. **VAV systems:** a zone's step uses the building's supply temperature and humidity of the previous step (10 minutes before). The minimum flow (30 % of the zone design flow, always on) enters the zone air balance at that supply temperature, so a zone without load drifts down to its heating setpoint and then needs reheat. After the zones' end phase and its barrier, the block leader (host: the building loop) sums flows, sets the new supply temperature (`Warmest`, 12.8 to 18 °C, maximum temperature), and solves mixed air, economizer, coil, fan and plant.
+5. **Sizing** follows the EnergyPlus method: `SizingPeriod:WeatherFileDays` 1 January to 31 December, start day Monday, **no daylight saving and no rain from the weather file**, zone supply 12.8 and 50 °C, sizing factors of the file or the EnergyPlus default, non-coincident sum of zones for systems. Each measure cell is sized again, as EnergyPlus does.
+6. No fitted number anywhere. Every constant is read from the file or the expanded example, or cites the Engineering Reference (scratch `t23/doc/`). No GPL code.
+7. With no system objects the engine stays byte-identical (Europe).
+
+**T25a — room loads** (merged 2026-12-24, see §8).
+- **Split (2026-12-24):** *T25a* = room-load check first: explain the small-office cooling gap, treat a None cooling coil as no cooling, and stop with a clear error when weather and building use different steps per hour (a mismatch reads past the weather arrays and gave 0 to 2,438 kWh on one input). The systems follow in T25b to T26d below; T25b, T26a and T26b need not wait for T25a.
+- **From the T24 audit:** a system with `Cooling Coil Type` None gives no cooling (warehouses: EnergyPlus 0, engine 37 kWh/m2 today). One small office showed room cooling 115 against 97 kWh/m2 in EnergyPlus, with or without fresh air: find the cause on development buildings before fitting systems on top; no correction factor.
+
+**T25b — single-zone systems, open loop** (worker A)
+- *What:* `us_systems.py`: file reader, curves, sizing and an hourly/time-step model for `HVACTemplate:System:Unitary` and `UnitaryHeatPump:AirToAir`.
+- *How:* mixed air from fresh-air flow at the on-cycle flow; blow-through fan heat before the coil (motor fully in the air stream). Cooling: capacity and power curves at entering wet bulb and outdoor temperature, flow curves, sensible ratio by the apparatus-dew-point and bypass-factor method, part-load fraction curve 0.85 + 0.15 PLR, runtime = PLR / PLF; the coil goes dry when the inlet is dry. Heating with gas: efficiency and part-load curve 0.8 + 0.2 PLR. Heat pump: capacity and power curves, timed reverse-cycle defrost (fraction 0.058333, below 5 °C, frost adjustment of capacity and power), off below -8 °C, gas backup to 50 °C supply and only below 21 °C outdoors. Economizer differential dry bulb, supply target from the zone load. `Cooling Coil Type` None: no cooling, no economizer. Load above capacity stays unmet.
+- *Test:* on the 7 single-zone reference runs. **Pass:** sizes (flow, capacity, sensible ratio, backup) within 1 % when fed EnergyPlus's design loads; each end use within 2 % a year per building (or 0.3 kWh/m²), hourly correlation above 0.99; the worked example within 1 %. New `tests/gpusim/test_us_systems.py`, under 1 minute.
+
+**T26a — VAV and PackagedVAV with plant, open loop** (worker B, at the same time)
+- *What:* `us_vav.py`: air side and plant.
+- *How, air side:* zone flow between 30 % and design flow; damper action `Reverse` when heating; reheat to 50 °C at most, electric or hot water; supply temperature `Warmest`; fan draw-through, power from the inlet-vane curve 0.35071223 / 0.30850535 / -0.54137364 / 0.87198823 with minimum fraction 0.25, fan heat into the supply; outdoor air proportional minimum, differential dry-bulb economizer to the mixed-air setpoint; central heating coil holding 10 °C.
+- *How, cooling:* PackagedVAV two-speed DX with its high- and low-speed curves and autosized low-speed flow and power; VAV chilled water coil (coil size from the EnergyPlus method; if the full wet-coil model costs too much, an effectiveness model is allowed only when it meets the pass line).
+- *How, plant:* chiller EIR curves with part-load curve and unloading limit 0.25, condenser inlet from the two-speed tower; constant-flow chilled and hot water pumps, intermittent (off when there is no load), head 179,352 Pa, motor 0.9; condenser pump variable; boiler with its own efficiency curve, plain (0.8, 0.8505) or condensing (0.945, uses the entering water temperature); pump heat into the loop.
+- *Test:* on the 7 VAV reference runs. **Pass:** zone flows, supply temperature (mean error below 0.3 K) and sizes within 2 %; each end use within 3 % a year per building (or 0.5 kWh/m²). New `tests/gpusim/test_us_vav.py`, under 1 minute.
+
+**T26b — remaining energy and the scoring tool** (worker C, at the same time)
+- *What:* (1) hot water from `WaterHeater:Mixed` (draw schedule, setpoint, mains temperature, efficiency or COP, losses), lifts, cooking, refrigeration, exterior lights and any other end use the adopted parser counts (`openubem/results/parser.py`), split by fuel. (2) `check-physics` command in `us_gpusim_runner.py`: runs a list of buildings and cells, writes one row per case with the same end-use names as the key, prints the T27 table; `--half dev` default, `--half heldout` only with `--final`.
+- *Decide by evidence:* which end uses are inside the key's total. The key shows heat rejection 0.0 for every VAV building; check the tower fan meter in the reference runs. If EnergyPlus reports tower energy that the total leaves out, keep the engine's total equal to the key's definition, write the tower energy in its own column, and report it to the manager.
+- *Test:* each item within 1 % on the 17 reference runs; lighting and equipment gate unchanged.
+
+**T25c — single-zone systems in the engine** (after T25a, T25b and T23 are merged)
+- *What:* `us_single_zone.h`, hooks in both step functions, hourly output per building for fans, cooling electricity, heating electricity, heating gas; `us_gpusim_runner.py:835-856` (fixed table) replaced. The coil's own latent removal replaces the saturation rule of T24 in the zone moisture balance.
+- *Pass:* kernel and Python model agree within 0.1 % on the same input; card path equals processor path (`test_zone_parallel_order.py` extended with a system case); 160 European homes byte-identical; 7 reference runs closed loop within 5 % per end use or 1 kWh/m²; then 200 development buildings scored with `check-physics`.
+
+**T26c — VAV in the engine** (after T26a and T25c)
+- *What and pass:* as T25c for `us_vav.h`: leader step after the end phase, supply state carried to the next step; 7 VAV reference runs closed loop within 5 % per end use or 1 kWh/m²; result independent of zone order and of block packing; buildings above 256 zones included.
+
+**T26d — small remainder** (after T26a, at the same time as T25c)
+- *What:* fan coil (constant fan, variable water, always on), water heat pump (equation-fit curves, loop held between 20 and 33 °C by boiler and tower, electric backup), PTAC, and the 7 files without template. Open loop first, then engine after T26c. Water heat pumps matter most (6 % of area).
+- *If a type does not pass:* it is listed as not covered with its count and floor area, and never estimated silently.
+
+**T27 — accuracy gate**
+- *Order:* development half first, as often as needed, baseline then the 7 measure cells on 200 buildings drawn by system type and city. The held-out half once, after the manager freezes the code (hash written here). A held-out failure means: find the cause on development buildings, fix it, and report both held-out scores.
+- *Pass:* heating, cooling, fans, pumps and total each within 5 % pooled; within 10 % for every building type and every system type with 30 or more buildings; median building error of the total within 5 %; saving of each of the 7 measure cells within 1 percentage point pooled, right sign for every type. An end use below 1 kWh/m² is judged in kWh/m² (within 0.5), not in percent.
+
+**T28, U.S. part** (after T26c)
+- *What:* `us_gpusim_runner.py` gets the same resume, memory-based batches, heartbeat and start command as the European runner; two passes (sizing, run) counted in the batch size; all 65,112 cases on one engine; memory per zone measured.
+
+**Order and workers (at most 3 live, owner 2026-12-24)**
+1. Merged: T25a. Now running (2026-12-24, 17:00 UTC): T23 step C, T28 European part, T25b.
+2. As each ends: T26a, then T26b start (separate new files, no conflict). New workers are Sonnet at low effort (owner 2026-12-24).
+3. T25c, with T26d open loop beside it.
+4. T26c, then T26d into the engine.
+5. T27 development rounds, freeze, held-out once. T28 U.S. part beside it.
+
+**Manager checklist for every delivery (do not skip a line)**
+1. `git apply --stat` shows only planned files; `git apply --check` is clean on the repo.
+2. The pass line of the task is recomputed by the manager from the raw output files, not copied from the report.
+3. New tests pass in the repo; for a fault fix, the new test fails on the old code.
+4. All `tests/gpusim` files run, in parts side by side. Known failures without a card: `test_m6_solar_s1` (2), `test_stage_c_cuda` (2), `test_m8…zone_parallel_cuda…` (1), `test_m5_router_integration` (2, Windows path), `test_windows_setup` (not collected); `test_stage_b_cpu_float64_equals_stage_a` fails at 2.9e-05, older than Part G. Anything else is new and blocks the merge.
+5. `test_zone_parallel_order.py` passes (card path equals processor path).
+6. 40 European homes rerun: identical, unless the task is meant to change them.
+7. No correction factor: search the patch for new numeric constants and check each source.
+8. Log entry appended here with the manager's own numbers; faults registered in the debug references; working copies synced.
+
+**Decision rules**
+- Pass line missed by a small amount: no tuning. The worker names the largest remaining term with numbers and fixes its physics; after two rounds without progress the manager stops the task and reports to the owner.
+- Two patches touch the same lines: merge the one that is audited first; the other worker rebases and reruns its tests.
+- Any result that would change an already published number: stop and report before merging.
+- European part ready = T23 step C and T28 European part both audited, 160 homes scored (CP-9). Then commit and push only the Part G files by explicit path (`openubem/gpusim`, `scripts/gpusim`, `tests/gpusim`, this plan, the manager prompt, the debug references). Never the European mesh folder, the mail PDF in `docs/examples/`, the `s3_campaign` outputs or the older changed CSV files. Then give the owner the copy list with sizes.
+
+#### T28 — Windows package and speed
+- **Owner, 2026-12-24:** the Speed cluster is not used for Part G. The owner moves the files to the workstation; the manager makes sure the implementation is right. EnergyPlus check runs stay small and run on the Mac, 6 at a time.
+- **Card unknown (owner, 2026-12-24: "most probably nvidia"):** nothing may depend on a card model. The check command detects the card, its memory and driver, sets the batch size from free memory (4 GB must work), and stops with a plain message when there is no NVIDIA card or the driver is too old for the pinned CuPy/CUDA 12 package. It must not fall back to the processor silently.
+- **What:** a check command that prints graphics card, memory, Rust and CUDA state and runs one small case; one start command per run; batches grouped by building size, very large buildings in their own batches (T21 showed the largest one holds up the rest). Measure the run time on the real workstation with a sample before giving any ETA. Compare GPU and processor results on 200 buildings and explain any difference above 1 % (T21: 10 of 200).
+- **Windows scope (owner, 2026-12-24):** only the NVIDIA workstation must run the engine. The laptop (Intel graphics) only carries the files; no Windows processor path is built (`openubem/gpusim/backends/general_host.py:529-568` stays Mac/Linux). On the workstation run the card-only tests, T24b's order test and the small European sample; the 200-building comparison above uses card results from the workstation against processor results from the Mac.
+
 ## 7. Stop-and-report points
 
 - **CP-1 (after T07):** report the re-scored city errors and R² (T02) next to the old ones, the exclusion totals, and whether flat-level `.sql` files exist. The manager also explains the LA hot-water jump found in T02 (median 33.6 → 65.8 kWh/m² for LA apartments, LA error −3.6 % → +23.8 %) before any LA number is shown as final. *Explained by the manager 2026-10-21:* the older run predates the district-heating fix (`docs/docs_DONE/openings/extra/FIX_open-61_district-heating.md:6-27`), which added the district hot water that used to be dropped; apartment hot water roughly doubles in all three cities (LA 33.6 → 65.8, NYC 43.2 → 80.5, Austin 31.4 → 61.4 kWh/m², medians), not only in LA. *Amended 2026-10-21 after a read-only check:* the district part is a second copy of the same hot-water draw (`openubem/idf/dhw.py:116-149`), so it is likely a double count in every building; without it the adopted pooled figure would be about 154.1 instead of 171.38 kWh/m². Logged `[OPEN]` in `docs/docs_EXPLANATION/OpenUBEM_debug_References.md`; owner ruling needed before any U.S. number is restated. Manager decides what, if anything, is restated. No doc is edited before this.
@@ -275,6 +396,7 @@ Common rules for T15 and T16: no EnergyPlus run of any kind, local or remote; no
 - **CP-5 (after T15):** report the three chosen cells (buildings, EUI vs city), the meter names and where each was confirmed, test counts, staged-file list. Manager audits, then dispatches T16.
 - **CP-6 (after T16):** report case-list size per wave, the baseline check against the JSON, test counts. Manager audits. Both runs then wait for the owner's go; at go the manager lists the Speed source folders first.
 - **CP-7** (Part F, after T19): tests and a small real sample, before T20. **CP-8** (after T20): the gate result on 8,139 and the pilot comparison, before any Colab spend.
+- **CP-9** (after T22, again after T23): 160 European homes against EnergyPlus, per city, and the roof change. Then the European run may start on Windows. **CP-10** (after T27): the held-out gate table. No full U.S. run before it passes.
 
 ## 8. Progress log
 
@@ -545,3 +667,194 @@ Common rules for T15 and T16: no EnergyPlus run of any kind, local or remote; no
 - **Earlier 2026-12-23 pre-roof-fix run record:** started 09:51 UTC on `c2d-standard-32` Spot (56,973 cases, roofs without sun); stopped at 2,326 / 56,973 and superseded by the roof-sun run (do not use its numbers). Machine test (186/186 rc 0, 46/46 baselines equal to adopted totals, pooled diff −3.2e-10, max 1.1e-08) remains valid.
 - **Local Mac note (2026-12-24):** EnergyPlus thermal simulation is NOT ported to Rust (only the optional 3D wall builder was, currently OFF). Apple M2 Pro (8P + 4E cores, 16 GB RAM) runs `x86_64` EnergyPlus 23.1 under Rosetta 2 (~4–5+ days non-stop for remaining U.S. alone, ~10–14+ days for U.S. + EU).
 - **Still to do:** wait for Colab CLI CPU High-RAM slot(s), resume remaining 55,236 U.S. cases from `us_checkpoint_2026-12-24.tgz` (sync checkpoints regularly), verify with `check.py`, resolve failed stems, run baseline/DHW/`retrofit_carbon.py`, audit, update published numbers, run Step 8 EU 8-city bundle (`5,887` homes, packed locally), delete parked cloud VM/disk/workflow. Steps are in the manager prompt.
+
+#### T22 — European runner that reads the packed files — completed 2026-12-24
+
+**Artifacts**
+- `scripts/gpusim/eu_gpusim_runner.py` (new): options as listed in T22; writes `res.csv`, `zones.csv`, `run.json`, `progress.json`.
+- `tests/gpusim/test_eu_gpusim_runner.py` (new, 15 tests, synthetic one-zone homes).
+- `openubem/gpusim/schedules.py` (path lookup only): a relative path such as `../../schedules/<stem>/x.csv` is now looked up under the search folders before the file-name fallback.
+
+**CP-9 result.** Population: the 160 homes of `tools/eus/res.csv` (version `sun`, rc 0, 20 per city), bundle `eu_full_bundle.tar.gz` (sha256 `38db7986…`), timestep 12. Engine: `openubem.gpusim` general kernel, ideal loads, CPU host path on the Mac. Reference: EnergyPlus annual heating from the same file (`heat_kwh` with roof sun; `heat_pub` x area without). Error = engine / EnergyPlus - 1. "Worst" = largest absolute error. All 160 ran, 0 failed, both ways.
+
+| City | Homes | Pooled, no sun | Median abs, no sun | Worst, no sun | Pooled, sun | Median abs, sun | Worst, sun | Roof change EnergyPlus | Roof change engine |
+|---|---|---|---|---|---|---|---|---|---|
+| AM-EVN-NORNORK | 20 | -3.50 % | 2.50 % | -8.7 % | -3.68 % | 2.64 % | -8.9 % | -4.64 % | -4.83 % |
+| AT-VIE-RUDOLFSHEIM | 20 | -1.85 % | 1.58 % | -4.7 % | -1.92 % | 1.66 % | -4.7 % | -7.74 % | -7.81 % |
+| CA-MTL-PLATEAU | 20 | -4.21 % | 4.22 % | -5.7 % | -4.92 % | 5.04 % | -6.8 % | -2.59 % | -3.32 % |
+| ES-MAD-BERRUGUETE | 20 | -2.70 % | 2.58 % | -10.8 % | -2.75 % | 2.62 % | -10.6 % | -10.75 % | -10.80 % |
+| FI-HEL-KALLIO | 20 | -3.43 % | 3.33 % | -6.0 % | -3.64 % | 3.59 % | -6.0 % | -0.75 % | -0.96 % |
+| FR-LYO-HAUTCOEURPENTES | 20 | -1.44 % | 1.67 % | -3.5 % | -1.52 % | 1.74 % | -3.8 % | -5.14 % | -5.21 % |
+| GB-LDN-STDUNSTANS | 20 | -0.46 % | 0.52 % | -1.9 % | -0.59 % | 0.29 % | -2.0 % | -4.11 % | -4.22 % |
+| HU-BUD-ERZSEBETVAROS | 20 | -8.37 % | 6.79 % | -12.7 % | -9.17 % | 7.78 % | -13.3 % | -4.00 % | -4.84 % |
+| All | 160 | -3.68 % | 2.73 % | -12.7 % | -3.96 % | 2.91 % | -13.3 % | -4.00 % | -4.28 % |
+
+The 160-home figures are weaker than the 24-home sample in Part G (that sample took files under 1.5 MB); Budapest is the largest gap.
+
+**Deviations**
+- Ran on the Mac with `uv run --no-sync python` (task instruction), not `.venv\Scripts\python.exe`.
+- The roof rule is copied into the runner (the driver lives outside the repo, so the workstation cannot import it).
+- `--names` takes names or one file with a name per line. `--workers` sets compile processes and CPU kernel threads.
+- Batch limits: CPU 16 homes or 1 GB; CUDA 256 homes or 60 % of free GPU memory (at most 4 GB). A batch that hits a memory or value error is split; a single home that still fails is listed with its reason.
+- `--resume` refuses a changed home list, `cases.csv`, roof option, engine or backend, and tries failed homes again.
+- `res.csv` names the engine but carries no error figure; a published table must add it (Part G rule).
+
+**Test status**
+- New file: 15 passed (resume equals uninterrupted run, failed home listed, schedule lookup, process pool, batch split, memory estimate, CUDA budget with a stand-in for CuPy).
+- 160 homes: rerun with the final code gave the same heating values as the first run; the 24 homes of the manager's throwaway script match to 6e-11; zone rows add up to each home's total.
+- Run time, 160 homes, Apple M2 Pro, four parts side by side, 8 threads: 165 s with roof sun, 153 s without (first run, before the batch size was lowered: 145 s and 144 s). A one-core `test_stage_b.py` process not started by this task was running during the rerun.
+- Other `tests/gpusim` files: 82 passed, 8 failed, 1 not collected. Seven failures and the uncollected file need CuPy, a CUDA card or EnergyPlus. The eighth, `test_stage_b_cpu_float64_equals_stage_a` (annual difference 2.879e-05 against a 1e-9 limit), gives the same value with the old `schedules.py`, so it predates this task.
+
+**Notes**
+- **CUDA was NOT run** (no card on this Mac), and nothing was tried on Windows. The 4 GB card case is untested on hardware.
+- The full 5,887 homes were not run. All 5,887 files have timestep 12 and no zone multiplier, zone list or zone group.
+- Importing the helpers from `us_gpusim_runner.py` prints an "EnergyPlus 23.1 IDD not found" warning at start and once per compile process; the runner reads files with its own parser.
+
+#### T24 — Fresh air and economizer for the U.S. files — completed 2026-12-24
+
+**Artifacts**
+- Patch against the working-copy baseline: `/private/tmp/claude-501/s/033627742012/scratchpad/t24.patch` (applied to the repo by the manager on 2026-12-24).
+- `openubem/gpusim/us_adapter.py`: reads every `HVACTemplate:Zone:*` (Unitary, VAV, PTAC, PTHP, WaterToAirHeatPump, FanCoil) and its system; emits one `OpenUBEM:ZoneOutdoorAir` object per zone that has outdoor air, an economizer or an availability schedule.
+- `openubem/gpusim/general_model.py`: design people, outdoor-air methods (Flow/Person, Flow/Area, Flow/Zone, Sum, Maximum, DetailedSpecification), fan and availability schedules, sizing of design supply flow, coil-load outputs.
+- `openubem/gpusim/backends/kernel/general_common.h` (`gen_zone_sys_step`, used by both the building and the zone path), `general_host.py`, `general_cuda.py`. `compile.py` not changed.
+- `tests/gpusim/test_us_fresh_air.py` (new, 23 tests).
+- New result fields: hourly and per-zone coil heating, coil cooling (latent included), latent; design and peak supply flow. `hourly_heating_j` / `hourly_cooling_j` remain room loads.
+
+**Rules followed, with sources (EnergyPlus 23.1 documentation and IDD in `/Applications/EnergyPlus-23-1-0`)**
+- Blank supply-fan operating mode = cycling fan (Input Output Reference, HVACTemplate systems); `ExpandObjects` shows `HVACTemplate-Always 0` for Unitary, HeatPump, PTAC, WaterToAirHeatPump; FanCoil defaults to ConstantFanVariableFlow.
+- Outdoor air = minimum fraction of design flow × current mixed flow; the minimum flow is enforced only for continuous-flow systems (Engineering Reference eq. 16.102–16.108).
+- VAV minimum outdoor air defaults to ProportionalMinimum (Input Output Reference, Controller:OutdoorAir); fraction taken at system level.
+- Design people, not the occupancy schedule, for Flow/Person (Input Output Reference, demand control "None"). Standard air density at 20 °C for volume to mass.
+- Design supply flow = peak room load of an annual pass without outdoor air (the files size on `SizingPeriod:WeatherFileDays`, sizing factors 1).
+- Saturation pressure: ASHRAE Fundamentals ch. 1 (Hyland–Wexler). No fitted factors.
+
+**Deviations**
+- Autosizing needs a sizing pass, so buildings with systems are simulated twice (24 buildings: 43.9 s against 21.9 s, one thread, compile included).
+- For constant-fan systems (VAV, fan coil) the outdoor air sits in the zone balance; room load = total minus the outdoor-air part.
+- Latent: air leaves an active cooling coil no wetter than saturation at the design supply temperature. No coil bypass factor or sensible heat ratio (T25), so latent is on the low side.
+- The economizer acts only when the room has a cooling load, VAV included (as tasked).
+- One local EnergyPlus run (one building, `way_1004593677`) to check the outdoor-air rule.
+
+**Test status**
+- 100 passed, 3 failed of 103 (13 gpusim test files). The 3 failures need a CUDA card and failed the same way before the change. The 32 baseline tests pass; `test_m8_eu_neighbourhoods.py` 2 pass, 1 is one of the 3.
+- No fresh air: byte-identical to the baseline (9 U.S. development buildings, 2 European inputs; adapted text differs only by the new objects).
+- Hand calculations: heating for unitary, fan coil and VAV; autosized flow; economizer at 5, 18, 30 °C; latent; schedule off; six outdoor-air methods.
+- All development baseline files (928 rows) adapt without error.
+- CUDA not run. The CUDA kernels were emulated on the processor: building-parallel matches the host path; zone-parallel matches it on single-zone buildings.
+
+**Notes**
+- EnergyPlus check, SmallOffice heat pump, 295 m2, Austin area, roofs exposed (EnergyPlus / engine): design flow 1.389 / 1.358 m3/s; minimum outdoor air 0.1588 / 0.159 m3/s; coil heating 27.2 / 24.7; coil cooling 118.1 / 123.0; latent 19.1 / 15.7; room heating 26.0 / 23.7; room cooling 96.9 / 115.2 kWh/m2. The room-cooling gap is there without fresh air too.
+- 24 development buildings, baseline cell, area-weighted kWh/m2. Coil loads are heat; EnergyPlus columns are energy bought, so they are information only (fuel is T25).
+
+| Type | n | Heating before → after | EnergyPlus | Cooling before → after | EnergyPlus |
+|---|---|---|---|---|---|
+| SmallOffice | 11 | 23.5 → 24.2 | 14.0 | 111.2 → 104.2 | 19.9 |
+| MidriseApartment | 7 | 4.2 → 4.4 | 5.8 | 48.7 → 44.6 | 8.7 |
+| MediumOffice | 2 | 32.0 → 37.2 | 43.1 | 71.0 → 75.8 | 18.6 |
+| OpenUBEMUnknown | 1 | 5.9 → 7.8 | 8.3 | 103.2 → 86.5 | 25.1 |
+| RetailStandalone | 1 | 21.8 → 21.9 | 26.2 | 183.9 → 183.6 | 43.3 |
+| QuickServiceRestaurant | 1 | 11.2 → 11.6 | 13.2 | 424.5 → 481.7 | 127.5 |
+| Warehouse | 1 | 1.9 → 1.9 | 1.8 | 37.2 → 37.8 | 0.0 |
+| All | 24 | 13.0 → 14.2 | 14.5 | 90.7 → 91.6 | 20.4 |
+
+- Fan coil, PTAC, water-to-air heat pump and VAV were each run on one building (finite results), not compared with EnergyPlus coil loads.
+- Not covered: fan heat; VAV reheat of the minimum flow and supply-temperature reset (T26); coil capacity and performance (T25); demand-controlled ventilation, heat recovery, other economizer types, humidity control, dedicated outdoor air, air distribution effectiveness, night cycle other than StayOff, other zone templates (all refused with an error where a file asks for them).
+- Memory: about 175 KB more per zone when a batch has systems (T28 batch sizing).
+- Found, not fixed, present before this task: the zone-parallel CUDA path (the one `us_gpusim_runner.py` uses) reads neighbour-zone surface temperatures without keeping zones in step. In the emulation a 3-zone building differed by -33 % heating from the processor, identically before and after the change. The emulation runs zones one after another, which likely exaggerates it; on a real T4 (T20) 10 of 200 buildings differed by more than 1 %. Needs its own task before T28.
+
+#### T24b — Keep zones in step on the graphics card — completed 2026-12-24
+**Artifacts**
+- `general_common.h`: `gen_step_zone` split into begin / save / sweep / end phases; wrong comment removed.
+- `general_cuda.py`: one `gen_zone_block_kernel` replaces the two zone kernels. A building's zones share a block (max 256 threads) and wait at barriers each solver round. Stop decision, warm-up and hourly sums are per building, as on the processor path. Result assembly is now shared with the building path.
+- `tests/gpusim/test_zone_parallel_order.py`: card-free emulator (CUDA source built as C++20, threads as coroutines) plus 2 tests. Patch: `scratchpad/t24b.patch`.
+
+**Deviations (manager to confirm)**
+- §6 T24b "neighbours' values of the previous step only" conflicts with its own test "equal to `run_general_host`". The processor path reads the neighbour's value of the current solver round (`general_common.h`, "Update interzone Surface outside temps", and `to = t_surf_in[p]` in step 5).
+- A previous-step-only variant of the processor path differed from it by up to 0.33 % a year and 11 % of peak in one hour (8 buildings). So the patch uses round-by-round lockstep, not a previous-step buffer.
+- No per-step launches and no buffer swap. All batches keep whole-day launches.
+
+**Test status**
+- New test: 2 pass (under 3 s). Zone orders forward / backward / shuffled: bit-identical. Against processor: annual 3e-6 (limit 2e-5), hour 1.7e-5 of peak (limit 1e-4).
+- New test on the T24 code: 2 fail; orders differ in 358 of 26,280 hourly heating values (max 817,084 J); cooling 32–43 % low, heating 4–16 % high against processor.
+- Full year, 4 US (development half) + 4 EU multi-zone buildings, emulated. Old zone path against processor: heating −0.3 % to +19.1 %, cooling −5.4 % to −18.5 %. New: annual within 0.001 %, single hours up to 0.48 % of peak (coil cooling).
+- Scratch copy with matching T^4 multiplication order and no fused maths: card path bit-identical to processor, full year, all 8.
+- One-zone boxes (Case 600, 2 variants), full year: old and new bit-identical.
+- Processor path before/after: byte-identical on the 8. Building-parallel kernels: source unchanged.
+- fresh_air 23, idf_source 15, us_adaptation 10, m7 4, isolation 3 pass. m8: 2 pass, 1 fails (no `cupy`); that card test passes on the emulator.
+
+**Notes**
+- Launches per year: 368 per pass (365 run days + 3 warm-up); 735 measured for a US batch that sizes systems.
+- Not checked: real card (CuPy compile, speed, Windows launch time limit, 256-thread block), the test on Windows/Linux. Do at T28.
+- Earlier card runs through the zone path (M8, T20, T21) are suspect; their card numbers should be re-run.
+- Found, not fixed: no runner checks that weather steps/hour equals the building's. A mismatch reads past the weather arrays with no error (same input gave 0 to 2,438 kWh). Suggested debug-reference entry (docs are read-only in this copy): "**Processor/card heating changes between identical runs, sometimes 0** — weather loaded at a different steps-per-hour than the IDF `Timestep`. Fix: [OPEN] add a check in `run_general_host` / `run_general_cuda`."
+- **Manager audit 2026-12-24: pass, lockstep deviation accepted.** Only the 3 planned files changed; applied to the repo. New test passes on the new code (40 passed with T22/T24 tests) and fails on the T24 code (2 failed). Other engine tests 59 passed, 1 failed (needs a card). 40 European homes re-run on the processor: every result field identical. Real card still to be tested (T28).
+
+#### T25a — Room cooling check for the U.S. files — completed 2026-12-24
+
+**Artifacts**
+- `S/t25a.patch` (vs ba60784): EnergyPlus window angular data (13 U.S. glazings, `physics/glazing.py`), water-heater tank loss to its zone, gross wall area for infiltration per wall area, no cooling for a `None` cooling coil, error on steps-per-hour mismatch, `tests/gpusim/test_us_room_load.py`.
+- Reference only, NOT in the patch: `S/t25a/full_reference.diff` (also has EnergyPlus-rule self-shading, horizon-band shading, rain).
+
+**Small office, kWh/m2 a year** (E+ / before / patch / patch + rain + self-shading)
+
+| term | E+ | before | patch | combined |
+|---|---|---|---|---|
+| room cooling | 96.87 | 115.21 | 118.80 | 97.97 |
+| room heating | 26.04 | 23.69 | 24.45 | 26.22 |
+| surfaces to air | 35.46 | 57.07 | 58.82 | 36.18 |
+| transmitted solar | 34.03 | 42.44 | 40.80 | 34.78 |
+| infiltration | -2.82 | -1.62 | -2.81 | -2.82 |
+
+Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss (2.5) was missing. Combined face temperatures match within about 0.2 K.
+
+**Cause sizes**
+- Rain not applied: -13.5 (EnergyPlus rule); other worker's switch -16.9.
+- Own-wall sun and sky shading: -6.9 after rain; -7.8 alone.
+- Window curves +1.9 to +3.4; tank loss +1.1; gross wall area +0.2.
+
+**For the rain/shading patch (measured)**
+- Two-sided self-shading with roofs (current switch) gives 76.7, both switches 65.2: U.S. walls are wound inward. EnergyPlus rule: walls only, shading only from the side the normal points to.
+- Horizon band needs its own sky ratio; worth 4.8 once own walls cast.
+- Engine rain flag: 11,264 wet steps, E+ about 8,214. Recorded depth decides (0.8 mm), else weather codes; gives 8,161. Affects Europe too.
+
+**30 development buildings** (19 archetypes, 3 cities; before / patch / combined)
+- Room cooling, area mean: 90.8 / 91.3 / 70.9.
+- Coil cooling over key cooling electricity, pooled: 3.29 / 3.33 / 2.72; median 3.61 / 3.81 / 3.07.
+- The key holds electricity, not room loads: it cannot say which is right.
+
+**Deviations (manager to confirm)**
+- 4 of 4 EnergyPlus runs used. Run 4 (about 9 s) overlapped another worker's EnergyPlus run: rule breach.
+- `OpenUBEM:SolarMethod` (emitted when the file has glazing) switches the glazing data, so Europe is unchanged. An unlisted glazing now raises.
+- Tank assumed at setpoint.
+
+**Test status**
+- Zone-order, fresh-air, new tests: 32 passed.
+- All gpusim: 8 fail, all also fail on ba60784 (no card, no E+ path, fixtures); `test_windows_setup` not collected (no cupy).
+- Europe, 6 homes, `--device cpu`: identical.
+- Fake card vs processor, 3 U.S. buildings: identical by building; zone-parallel within 5e-5. No real card.
+
+**Notes**
+- Second check, small LA warehouse (combined): heating 6.51 vs 6.48, cooling 0 vs 0. Patch alone: heating 7.46.
+- Owner: U.S. walls face inward in all 928 development files, so EnergyPlus itself puts sun on the wrong side.
+- Open: beam sun 2-6 % high; refrigeration and zone ventilation not modelled properly; warehouse design flow 15 % above E+ (T25b).
+- **Manager audit 2026-12-24: pass, merged.** The patch holds only planned files and applies cleanly. In the repo the room-load, fresh-air and zone-order tests pass (32). Full engine test set in the worker's copy: all four parts finished, only the known failures (8). 40-home European rerun in the repo: home and zone tables byte-identical to the run before the merge. All three deviations accepted.
+- **U.S. walls face inward (FINDING 303, `[OPEN]`):** manager count 8 of 8 reference files and 40 of 40 sampled published files. 60 further development buildings: 3,245 of 3,487 outdoor walls inward, all 3,487 outward after the repair. EnergyPlus test on these 60 started 2026-12-24 (66 runs with 6 unchanged controls); owner decision after it.
+
+#### T23 — Step A, cause of the European heating gap — completed 2026-12-24 (step C running)
+
+- Cause: the engine ignores rain on outdoor surfaces and does not let a building shade itself.
+- EnergyPlus check, 8 homes, 32 of 32 cases completed (48 further planned cases not run): engine today −2.0 to −12.4 %; with rain and self-shading +0.3 to −3.0 %; both effects switched off in EnergyPlus, engine +0.3 to +2.2 %.
+- 160 homes, engine only: −3.96 % now, −0.87 % with both, 137 homes within 2 %.
+- Left over: the rain effect in Budapest stays slightly too small.
+- Rules for step C, from the T25a and T23 checks: one-sided shading by wall normal; own ratio for the horizon sky band; wet when recorded rain depth is at least 0.8 mm, weather codes only when no depth is recorded (about 8,200 wet steps instead of 11,264).
+
+#### T23 step C, T28 (European part), T25b, T26a, T26b — merged 2026-12-24 (manager audit after the Gemini shift)
+
+- **Merge:** the five patches stack cleanly on the T25a state; repo files equal to that base before the copy, equal to the audited copy after it. Only planned files.
+- **CP-9, European accuracy, recomputed by the manager on the combined code:** the 160 answer-key homes (`tools/eus/res.csv`, version `sun`), 160 finished, 0 failed: pooled heating +0.24 %, median home error 0.27 %, worst 4.2 %, 156 within 2 %. Cities: AM-EVN +1.43, AT-VIE −0.26, CA-MTL +0.25, ES-MAD +0.19, FI-HEL +0.14, FR-LYO +0.01, GB-LDN +0.66, HU-BUD +0.17 %. Equal to the builder's run within 8e-11. **Pass on the Mac processor path; no real NVIDIA card and no Windows machine tested.**
+- **Start-package references remade on the merged code:** `windows_check_reference.json` (9 homes, sha256 `e2136c85…`), `windows_sample160_reference.csv` (sha256 `18d6d7ad…`). The package's `--sample 160` is a different set of homes from the 160 answer-key homes (1 home in common), so it checks the installation, not the accuracy.
+- **Full `tests/gpusim`, five parts, in the combined copy:** only the 8 known failures, plus one new one: `test_us_systems.py::test_fixtures_under_one_mb` counted the fixtures of T26a too. Changed to count its own files only (limit unchanged); passes. In the repo after the merge: 124 passed (new and touched test files).
+- **Manager edits to delivered code:** the test scope above, and one comment line removed from `general_common.h`.
+- **Partial, carried on:** T25b (10-minute heat-pump gas, fan correlation, 1-hour sizing window) to T25c; T26a (`way_241862139` boiler and hot-water pump over 2 %, test limit 3 % for that building; `relation_3263310` supply temperature; 4 buildings without 10-minute check) to T26c. These modules are not connected to the engine yet.
+- **Not in git:** `tests/gpusim/fixtures/us_vav_samples.npz` (ignored by the `*.npz` rule). `test_us_vav.py` needs it; it is on the Mac and in the lasting copy.
+- **Wall test (FINDING 303):** 60 development buildings, baseline, 45 zones or fewer: total +3.23 %, cooling +10.30 %, fans +16.76 %, heating −1.09 %. Owner decision 2026-12-24: turn the walls outward before the full U.S. run.
