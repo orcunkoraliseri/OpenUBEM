@@ -1,5 +1,6 @@
 """IDF builder orchestrator and per-building build() entry point (DESIGN §3D, §4)."""
 import logging
+import os
 import traceback
 from importlib.resources import files
 from pathlib import Path
@@ -38,6 +39,7 @@ from openubem.idf.surfaces import (
     _repair_mismatched_horizontal_pairs,
     _pair_interfloor_surfaces,
 )
+from openubem.idf.surface_orientation import normalise_surface_orientation
 from openubem.idf.hvac import assign_hvac
 from openubem.idf.dhw import assign_dhw
 from openubem.idf.cooking import assign_cooking
@@ -254,6 +256,19 @@ def write_zone_volumes(idf: GeomIDF, zones: list[dict]) -> None:
 
 
 _write_zone_volumes = write_zone_volumes
+
+
+def _wall_orientation_fix_enabled() -> bool:
+    val = os.environ.get("OPENUBEM_WALL_ORIENTATION_FIX", "1").strip().lower()
+    return val in {"1", "true", "on"}
+
+
+def _orient_surfaces(idf, osm_id: str) -> None:
+    result = normalise_surface_orientation(idf)
+    logger.info("osm_id=%s wall orientation fix turned walls=%d", osm_id, result["WALL"]["reversed"])
+    unresolved = result["pair_rule3"] or result["interzone_bad"]
+    if unresolved:
+        logger.warning("osm_id=%s unresolved same-direction interzone pairs=%s", osm_id, unresolved)
 
 
 class BuildingIDF:
@@ -688,6 +703,8 @@ class BuildingIDF:
 
         # 3F: constructions (needs extruded surfaces for set_wwr)
         self.assign_constructions()
+        if _wall_orientation_fix_enabled():
+            _orient_surfaces(self.idf, osm_id)
         self.assign_infiltration(extruded_zones)
 
         # 3G: loads
