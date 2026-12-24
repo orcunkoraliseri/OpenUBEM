@@ -879,3 +879,12 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Artifacts:** `us_other_systems.py`, `test_us_other_systems.py`, 3 fixtures (0.5 MB). Not connected to the engine yet (after T26c).
 - **Result (worker's 5 EnergyPlus runs, development only):** all three types within the pass lines. Largest open term: water heat pump electric backup 0.54 against 0.34 kWh/m2 in New York.
 - **Notes:** the worker's Los Angeles reruns differ from the key by up to about 6 %; the roof difference of FINDING 305 is the likely cause, not checked. Tower fan energy not computed.
+
+#### FINDING 304 — walls between core and perimeter rooms, builder and file repair — audited and merged 2026-12-24
+- **Artifacts:** `openubem/idf/interior_walls.py` (new: `pair_interior_walls`, `repair_idf_file`), `builder.py` (switch `OPENUBEM_INTERIOR_WALL_FIX`, default on), `tests/test_us_interior_walls.py`.
+- **Cause:** clockwise footprints; the core ring is always counterclockwise, the perimeter wedges follow the footprint, so geomeppy never pairs the shared walls.
+- **Count corrected:** 214 of 928 development buildings (27.1 % of floor area), not 139; the first count read another copy of the file for 133 buildings.
+- **File repair, development files:** 16,244 walls paired, 16,244 windows removed. Manager probe on the 214 repaired files: 289 faulty walls left in 24 buildings, 0.73 % of outdoor wall area (292 by the worker's count).
+- **Energy, EnergyPlus 23.1, 29 affected buildings (smallest files, recomputed from SQL, 174 values, 0 mismatches), floor-area pooled:** inside walls only: total -15.3 %, heating -53.2 %, cooling -14.0 %, fans -18.5 %. With outward walls too: total -13.8 %, heating -53.5 %, cooling -9.9 %, fans -14.0 %. Rough figure for the whole development baseline, not simulated: total about -4 %, heating about -30 %.
+- **Test status:** 6 new tests pass; the 20 builder test files show the same 3 failures as before.
+- **Not done:** repair of the 8,823 U.S. files (after CP-10); the 24 buildings with left-over walls; no published result regenerated. T27/CP-10 stays on the unchanged files.
