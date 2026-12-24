@@ -544,10 +544,10 @@ def _find_cpp_compiler() -> str:
 def _load_host_library() -> ctypes.CDLL:
     """Compile on demand and cache the native C++17 shared library."""
     header_src = _HEADER_PATH.read_text(encoding="utf-8")
-    header_src = header_src.replace(
-        '#include "us_single_zone.h"',
-        (_KERNEL_DIR / "us_single_zone.h").read_text(encoding="utf-8"),
-    )
+    for name in ("us_single_zone.h", "us_vav.h", "us_other.h"):
+        header_src = header_src.replace(
+            f'#include "{name}"', (_KERNEL_DIR / name).read_text(encoding="utf-8")
+        )
     full_src = _HOST_WRAPPER_SRC.replace('#include "general_common.h"', header_src)
     digest = hashlib.sha256(full_src.encode("utf-8")).hexdigest()[:16]
     if digest in _LOADED_LIBS:

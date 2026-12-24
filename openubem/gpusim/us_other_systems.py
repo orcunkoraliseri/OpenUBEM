@@ -17,6 +17,9 @@ from openubem.gpusim.us_systems import (
     rated_shr,
     solve_plr,
     clip,
+    design_flow,
+    std_density,
+    std_pressure,
     cp_air,
     enthalpy,
     read_objects,
@@ -33,6 +36,7 @@ from openubem.gpusim.us_vav import (
     CurveQuadratic,
     boiler_step,
     calc_chw_coil_ua,
+    parse_plant,
     chiller_eir_step,
     chw_cooling_coil_step,
     pump_constant_speed_step,
@@ -108,7 +112,7 @@ def size_wshp_zone(spec: dict, design: dict) -> dict:
     sens = sens_load / quint_linear(spec["cool_sens"], ratio(t_in), ratio(wb), ratio(water_t), 1.0, 1.0)
     rho_w, cp_w = water_props(water_t)
     water_flow = total / (design["loop_delta_t"] * rho_w * cp_w)
-    oa_part = min(design["oa_flow"] / design["heat_flow"], 1.0)
+    oa_part = min(design["oa_flow"] / max(design["heat_flow"], 1e-9), 1.0)
     heat_t_in = design["heat_zone_t"] + oa_part * (design["heat_out_t"] - design["heat_zone_t"])
     backup = rho_std * design["heat_flow"] * cp_air(design["supply_w"]) * (design["heat_supply_t"] - heat_t_in)
     return {
@@ -252,7 +256,7 @@ def size_ptac_zone(spec: dict, design: dict) -> dict:
     cool_cap = clip(cool_cap, flow / FLOW_CAP_MAX, flow / FLOW_CAP_MIN)
     shr = rated_shr(flow, cool_cap, RATED_PRESSURE)
     a0 = bypass_factor(cool_cap, shr, flow, RATED_PRESSURE)
-    oa_part = min(design["oa_flow"] / design["heat_flow"], 1.0)
+    oa_part = min(design["oa_flow"] / max(design["heat_flow"], 1e-9), 1.0)
     heat_t_in = design["heat_zone_t"] + oa_part * (design["heat_out_t"] - design["heat_zone_t"])
     return {
         "flow": flow,
@@ -343,7 +347,7 @@ def size_fancoil_zone(spec: dict, design: dict) -> dict:
     t_in, w_in = design["cool_t_in"], design["cool_w_in"]
     t_sup, w_sup = spec["supply_t"], min(w_in, spec["supply_w"])
     cool_cap = rho * flow * (enthalpy(t_in, w_in) - enthalpy(t_sup, w_sup))
-    oa_part = min(design["oa_flow"] / design["heat_flow"], 1.0)
+    oa_part = min(design["oa_flow"] / max(design["heat_flow"], 1e-9), 1.0)
     heat_t_in = design["heat_zone_t"] + oa_part * (design["heat_out_t"] - design["heat_zone_t"])
     heat_cap = rho * design["heat_flow"] * cp_air(spec["supply_w"]) * (spec["heat_supply_t"] - heat_t_in)
     return {
@@ -555,3 +559,196 @@ def read_wshp(expanded_idf: str) -> tuple[dict, list[str]]:
         "std_baro": 101325.0,
     }
     return spec, [u[0] for u in units.values()]
+
+
+KIND_CODES = {"wshp": 6, "fancoil": 7, "ptac": 8}
+VALIDATED_KINDS = ("wshp",)
+ZONE_TEMPLATE_KINDS = {
+    "HVACTEMPLATE:ZONE:WATERTOAIRHEATPUMP": "wshp",
+    "HVACTEMPLATE:ZONE:FANCOIL": "fancoil",
+    "HVACTEMPLATE:ZONE:PTAC": "ptac",
+}
+PLANT_TYPES = {
+    "wshp": ("HVACTEMPLATE:PLANT:MIXEDWATERLOOP", "HVACTEMPLATE:PLANT:BOILER", "HVACTEMPLATE:PLANT:TOWER"),
+    "fancoil": (
+        "HVACTEMPLATE:PLANT:HOTWATERLOOP",
+        "HVACTEMPLATE:PLANT:BOILER",
+        "HVACTEMPLATE:PLANT:CHILLEDWATERLOOP",
+        "HVACTEMPLATE:PLANT:CHILLER",
+        "HVACTEMPLATE:PLANT:TOWER",
+    ),
+    "ptac": (),
+}
+WSHP_EXPANDED = {
+    "cool_cap": [-9.32564313298629, 11.088084240584, -1.75195196204063, 0.760820340847872, 0.0],
+    "cool_sens": [-5.26562830117273, 17.3118017582604, -11.4496890368762, -0.944804890543481, 0.739606605780884, 0.0],
+    "cool_pow": [-3.25323327026219, -0.990977022339372, 4.03828937789764, 0.952179101682919, 0.0],
+    "heat_cap": [-1.30782327125798, -2.37467612404102, 4.00919247797279, 0.615580752610271, 0.0],
+    "heat_pow": [-2.17352461285805, 0.830808361346509, 1.5682782658283, 0.689709515714146, 0.0],
+    "boiler_curve": [0.97, 0.0633, -0.0333],
+    "backup_max_t_out": 20.0,
+    "heat_cap_ratio": 1.0,
+    "std_baro": 101325.0,
+}
+SUPPLY_W = 0.008
+
+
+def _num(f: list[str], i: int, default: float) -> float:
+    return float(f[i]) if i < len(f) and f[i].strip() and f[i].strip().lower() != "autosize" else default
+
+
+def unit_supported(kind: str, zone: list[str]) -> bool:
+    def word(i: int, default: str) -> str:
+        return (zone[i].strip() if i < len(zone) and zone[i].strip() else default).lower()
+
+    if kind == "wshp":
+        return (
+            word(13, "DrawThrough") == "drawthrough"
+            and word(17, "Coil:Cooling:WaterToAirHeatPump:EquationFit").endswith("equationfit")
+            and word(31, "Electric") == "electric"
+        )
+    if kind == "fancoil":
+        return word(14, "ChilledWater") == "chilledwater" and word(17, "HotWater") == "hotwater"
+    return (
+        word(13, "DrawThrough") == "drawthrough"
+        and word(17, "SingleSpeedDX") == "singlespeeddx"
+        and word(22, "Electric") == "gas"
+    )
+
+
+def unit_spec(kind: str, zone: list[str], plant: dict[str, list[str]]) -> dict:
+    """Equipment of one unit type from the HVACTemplate zone and plant fields."""
+    if kind == "ptac":
+        return {
+            "fan_eff": _num(zone, 14, 0.7),
+            "fan_dp": _num(zone, 15, 75.0),
+            "cool_cop": _num(zone, 21, 3.0),
+            "gas_eff": _num(zone, 25, 0.8),
+        }
+    if kind == "fancoil":
+        boiler, chiller = parse_plant(
+            plant["HVACTEMPLATE:PLANT:BOILER"],
+            plant["HVACTEMPLATE:PLANT:HOTWATERLOOP"],
+            plant["HVACTEMPLATE:PLANT:CHILLER"],
+            plant["HVACTEMPLATE:PLANT:CHILLEDWATERLOOP"],
+            plant["HVACTEMPLATE:PLANT:TOWER"],
+        )
+        return {"fan_eff": _num(zone, 10, 0.7), "fan_dp": _num(zone, 11, 75.0), "boiler": boiler, "chiller": chiller}
+    loop, boiler = plant["HVACTEMPLATE:PLANT:MIXEDWATERLOOP"], plant["HVACTEMPLATE:PLANT:BOILER"]
+    spec = dict(WSHP_EXPANDED)
+    spec.update(
+        fan_eff=_num(zone, 14, 0.7),
+        fan_dp=_num(zone, 15, 75.0),
+        cool_cop=_num(zone, 20, 3.5),
+        heat_cop=_num(zone, 23, 4.2),
+        max_cycles=_num(zone, 26, 2.5),
+        tau=_num(zone, 27, 60.0),
+        on_fraction=_num(zone, 28, 0.01),
+        loop_exit_t=_num(loop, 6, 33.0),
+        loop_max_t=_num(loop, 6, 33.0),
+        loop_min_t=_num(loop, 8, 20.0),
+        loop_start_t=_num(loop, 8, 20.0),
+        loop_delta_t=_num(loop, 15, 5.6),
+        pump_head=_num(loop, 10, 179352.0),
+        pump_motor_eff=0.9,
+        boiler_eff=_num(boiler, 3, 0.8),
+        boiler_sizing_t=_num(loop, 6, 33.0),
+    )
+    return spec
+
+
+def _plant_params(spec: dict, plant: dict) -> list[float]:
+    from openubem.gpusim.us_vav import VAV_PARAM_COUNT, _curve_values
+
+    p = [0.0] * VAV_PARAM_COUNT
+    b, c = spec["boiler"], spec["chiller"]
+
+    def put(start: int, *values: float) -> None:
+        p[start : start + len(values)] = [float(v) for v in values]
+
+    put(
+        20, 1.0, plant["boiler_cap"], plant["hw_flow"], plant["hw_pump_power"], b.pump_motor_eff,
+        b.nominal_eff, isinstance(b.eff_curve, CurveBiquadratic), b.temp_mode == "EnteringBoiler",
+        b.loop_exit_temp_c, b.upper_temp_c, b.max_plr, *_curve_values(b.eff_curve),
+    )
+    put(
+        41, plant["chiller_cap"], c.nominal_cop, c.max_plr, c.min_plr, c.min_unload_ratio,
+        c.lower_temp_limit_c, c.chw_exit_temp_c, plant["chw_pump_power"], c.chw_pump_motor_eff,
+        plant["cond_flow"], plant["cond_pump_power"], c.cond_exit_temp_c,
+        *_curve_values(c.cap_ft), *_curve_values(c.eir_ft), *_curve_values(c.eir_fplr),
+    )
+    return p
+
+
+def size_units(kind: str, spec: dict, records: list[dict], elevation: float) -> tuple[list[dict], list[float]]:
+    """Zone parameter values and building parameters from the engine's sizing pass.
+
+    Each record holds the heating and cooling peak rows [load W, zone C, zone w, outdoor C,
+    outdoor w], the sizing factors, the design outdoor air flow and the supply temperatures.
+    """
+    p_std, rho = std_pressure(elevation), std_density(elevation)
+    designs = []
+    for r in records:
+        heat, cool = r["heat"], r["cool"]
+        if r["supply_max"] is not None:
+            flow_c = flow_h = r["supply_max"]
+        else:
+            flow_c = design_flow(cool[0] * r["sf_cool"], cool[1], r["t_cool"], rho)
+            flow_h = design_flow(heat[0] * r["sf_heat"], heat[1], r["t_heat"], rho)
+        if not max(flow_c, flow_h) > 0.0:
+            raise ValueError("Zone unit: design loads are zero, cannot size it")
+        oa = r["v_oa"]
+        frac = min(oa / flow_c, 1.0) if flow_c > 0.0 else 0.0
+        t_in = cool[1] + frac * (cool[3] - cool[1])
+        w_in = cool[2] + frac * (cool[4] - cool[2])
+        if kind == "fancoil":
+            flow = max(flow_c, flow_h)
+            t_in += flow * spec["fan_dp"] / spec["fan_eff"] / (flow * rho * cp_air(w_in))
+        designs.append(
+            {
+                "std_pressure": p_std, "std_density": rho, "cool_flow": flow_c, "heat_flow": flow_h,
+                "cool_t_in": t_in, "cool_w_in": w_in, "cool_out_t": cool[3], "heat_zone_t": heat[1],
+                "heat_out_t": heat[3], "oa_flow": oa, "supply_t": r["t_cool"], "supply_w": SUPPLY_W,
+                "heat_supply_t": r["t_heat"], "loop_exit_t": spec.get("loop_exit_t"),
+                "loop_delta_t": spec.get("loop_delta_t"),
+            }
+        )
+    full = [dict(spec, supply_t=d["supply_t"], supply_w=SUPPLY_W, heat_supply_t=d["heat_supply_t"]) for d in designs]
+    if kind == "wshp":
+        sized = [size_wshp_zone(s, d) for s, d in zip(full, designs)]
+        loop = size_wshp_loop(spec, sized)
+        lead = [
+            loop["flow"], loop["pump_power"], spec["pump_motor_eff"], loop["boiler_cap"],
+            spec["loop_min_t"], spec["loop_max_t"], spec["boiler_eff"], *spec["boiler_curve"],
+            spec["std_baro"], spec["max_cycles"], spec["tau"], spec["on_fraction"],
+            spec["backup_max_t_out"], spec["loop_start_t"], *spec["cool_cap"], *spec["cool_sens"],
+            *spec["cool_pow"], *spec["heat_cap"], *spec["heat_pow"],
+        ]
+        rows = [
+            {
+                2: z["flow"], 9: z["mass"], 10: z["fan_power"], 11: z["oa_mass"], 12: z["cool_cap"],
+                13: z["cool_sens"], 14: z["cool_power"], 15: z["heat_cap"], 16: z["heat_power"],
+                17: z["backup_cap"],
+            }
+            for z in sized
+        ]
+        return rows, lead
+    if kind == "fancoil":
+        sized = [size_fancoil_zone(s, d) for s, d in zip(full, designs)]
+        rows = [
+            {
+                2: z["flow"], 9: z["mass"], 10: z["fan_power"], 11: z["oa_mass"], 12: z["cool_cap"],
+                15: z["heat_cap"], 18: z["cool_ua"],
+            }
+            for z in sized
+        ]
+        return rows, _plant_params(spec, size_fancoil_plant(spec, sized))
+    sized = [size_ptac_zone(s, d) for s, d in zip(full, designs)]
+    rows = [
+        {
+            2: z["flow"], 9: z["mass"], 10: z["fan_power"], 11: z["oa_fraction"], 12: z["cool_cap"],
+            13: z["a0"], 14: spec["cool_cop"], 15: z["heat_cap"],
+        }
+        for z in sized
+    ]
+    return rows, [spec["gas_eff"]]

@@ -53,10 +53,10 @@ using namespace metal;
 #define GEN_WARMUP_MIN_LOAD 100.0f
 #define GEN_LAPSE_MOD (0.0065f * 6356766.0f * 1.5f / (6356766.0f + 1.5f))
 
-#define GEN_SYS_HDR 32
+#define GEN_SYS_HDR 192
 #define GEN_SYS_STRIDE (GEN_SYS_HDR + 2 * 8760)
 #define GEN_SYS_OUT_HDR 68
-#define GEN_SYS_OUT_STRIDE (GEN_SYS_OUT_HDR + 7 * 8760)
+#define GEN_SYS_OUT_STRIDE (GEN_SYS_OUT_HDR + 9 * 8760)
 #define GEN_SYS_VAV_PROPORTIONAL 2
 #define GEN_SYS_VAV_FIXED 3
 #define GEN_HFG 2.501e6f
@@ -355,6 +355,8 @@ GPUSIM_FN void gen_zone_air_step_1(
 }
 
 #include "us_single_zone.h"
+#include "us_vav.h"
+#include "us_other.h"
 
 GPUSIM_FN void gen_zone_sz_step(
     GPUSIM_GLOBAL_CONST float *sys, GPUSIM_GLOBAL float *state, int hr, float t_out,
@@ -504,6 +506,82 @@ GPUSIM_FN void gen_zone_sys_step(
     pw[1] = 0.0f;
     pw[2] = 0.0f;
     pw[3] = 0.0f;
+    for (int k = 4; k < 8; ++k) pw[k] = 0.0f;
+    if (sys && (int)sys[0] == US_VAV_TYPE && sys[US_VAV_Z_DESIGN] > 0.0f) {
+        float rho = gen_psy_rho_air(pb, t_mat, w_z);
+        float cp = gen_psy_cp_air(w_z);
+        float air_cap = rho * cp * vol / dt_sec;
+        float coeff_t = (11.0f / 6.0f) * air_cap + sum_ha + mcpv;
+        float rhs = sum_hat + mcptv + q_gain_conv
+            + air_cap * (3.0f * xmat[0] - 1.5f * xmat[1] + (1.0f / 3.0f) * xmat[2]);
+        float m_sup = 0.0f;
+        float q_rh = 0.0f;
+        float q_c = 0.0f;
+        float w_sup = w_z;
+        float t_sup = t_mat;
+        float t_z = rhs / GPUSIM_FMAX(coeff_t, 1.0e-12f);
+        if (has_hvac && sys[GEN_SYS_HDR + 8760 + hr] > 0.5f) {
+            GPUSIM_GLOBAL float *lead = state + (long long)(int)sys[US_VAV_Z_LEAD] * GEN_SYS_OUT_STRIDE;
+            int init = lead[US_VAV_OUT_INIT] > 0.5f;
+            t_sup = init ? lead[US_VAV_OUT_TSUP] : sys[4];
+            w_sup = init ? lead[US_VAV_OUT_WSUP] : GEN_SZ_W_SUPPLY;
+            us_vav_zone_step(
+                sys, t_sup, w_sup, us_vav_rho(pb, 20.0f, 0.0f), coeff_t, rhs, heat_sp, cool_sp,
+                has_cooling, &t_z, &m_sup, &q_rh, &q_c
+            );
+        }
+        float m_air = rho * vol / dt_sec;
+        float w_hist = m_air * (3.0f * w_hist4[0] - 1.5f * w_hist4[1] + (1.0f / 3.0f) * w_hist4[2]);
+        float w = (vamfl * w_site + m_sup * w_sup + w_hist)
+            / GPUSIM_FMAX((11.0f / 6.0f) * m_air + vamfl + m_sup, 1.0e-12f);
+        *zt_new = t_z;
+        *w_new = GPUSIM_FMAX(w, 1.0e-5f);
+        float net = m_sup * us_vav_cp(w_sup) * (t_sup - t_z) + q_rh;
+        *sh = GPUSIM_FMAX(net, 0.0f);
+        *th = *sh;
+        *sc = GPUSIM_FMAX(-net, 0.0f);
+        *tc = *sc;
+        *coil_h = q_rh;
+        *coil_c = 0.0f;
+        *coil_lat = 0.0f;
+        *flow_h = 0.0f;
+        *flow_c = 0.0f;
+        pw[4] = m_sup;
+        pw[5] = (sys[US_VAV_Z_ELEC_RH] > 0.5f) ? q_rh : 0.0f;
+        pw[6] = (sys[US_VAV_Z_ELEC_RH] > 0.5f) ? 0.0f : q_rh;
+        pw[7] = q_c;
+        return;
+    }
+    if (sys && (int)sys[0] >= US_OT_WSHP && sys[US_SZ_P_DESIGN] > 0.0f) {
+        float rho = gen_psy_rho_air(pb, t_mat, w_z);
+        float air_cap = rho * gen_psy_cp_air(w_z) * vol / dt_sec;
+        float coeff_t = (11.0f / 6.0f) * air_cap + sum_ha + mcpv;
+        float rhs = sum_hat + mcptv + q_gain_conv
+            + air_cap * (3.0f * xmat[0] - 1.5f * xmat[1] + (1.0f / 3.0f) * xmat[2]);
+        long long off = (long long)(int)sys[US_OT_Z_LEAD];
+        float t_z, m_sup, w_sup, q_zone, c_h, c_c;
+        us_ot_zone_step(
+            sys, sys + off * GEN_SYS_STRIDE + US_VAV_BASE, state + off * GEN_SYS_OUT_STRIDE,
+            coeff_t, rhs, heat_sp, cool_sp, has_hvac && sys[GEN_SYS_HDR + 8760 + hr] > 0.5f,
+            has_cooling, w_z, t_out, w_site, pb, &t_z, &m_sup, &w_sup, &q_zone, &c_h, &c_c, pw
+        );
+        float m_air = rho * vol / dt_sec;
+        float w_hist = m_air * (3.0f * w_hist4[0] - 1.5f * w_hist4[1] + (1.0f / 3.0f) * w_hist4[2]);
+        float w = (vamfl * w_site + m_sup * w_sup + w_hist)
+            / GPUSIM_FMAX((11.0f / 6.0f) * m_air + vamfl + m_sup, 1.0e-12f);
+        *zt_new = t_z;
+        *w_new = GPUSIM_FMAX(w, 1.0e-5f);
+        *sh = GPUSIM_FMAX(q_zone, 0.0f);
+        *th = *sh;
+        *sc = GPUSIM_FMAX(-q_zone, 0.0f);
+        *tc = *sc;
+        *coil_h = c_h;
+        *coil_c = c_c;
+        *coil_lat = 0.0f;
+        *flow_h = 0.0f;
+        *flow_c = 0.0f;
+        return;
+    }
     if (sys && (int)sys[0] == US_SZ_TYPE && sys[US_SZ_P_DESIGN] > 0.0f) {
         gen_zone_sz_step(
             sys, state, hr, t_out, t_mat, w_z, pb, vol, dt_sec, xmat, w_hist4, sum_ha, sum_hat,
@@ -603,7 +681,7 @@ GPUSIM_FN void gen_zone_sys_step(
         }
         *w_new = w;
     }
-    if (type == US_SZ_TYPE && design <= 0.0f) {
+    if (type >= US_SZ_TYPE && design <= 0.0f) {
         float m_air = gen_psy_rho_air(pb, t_mat, w_z) * vol / dt_sec;
         float w_hist = m_air * (3.0f * w_hist4[0] - 1.5f * w_hist4[1] + (1.0f / 3.0f) * w_hist4[2]);
         *w_new = (vamfl * w_site + m_room * GEN_SZ_W_SUPPLY + w_hist)
@@ -617,6 +695,81 @@ GPUSIM_FN void gen_zone_sys_step(
     *coil_h = c_h;
     *coil_c = c_c + lat;
     *coil_lat = lat;
+}
+
+GPUSIM_FN void gen_vav_zone_record(
+    GPUSIM_GLOBAL_CONST float *sys, GPUSIM_GLOBAL float *out, const float *pw, float ztav, float w_avg, float pb
+) {
+    GPUSIM_GLOBAL float *lead = out + (long long)(int)sys[US_VAV_Z_LEAD] * GEN_SYS_OUT_STRIDE;
+    float m_max = sys[US_VAV_Z_DESIGN] * us_vav_rho(pb, 20.0f, 0.0f);
+    float w_sup = lead[US_VAV_OUT_INIT] > 0.5f ? lead[US_VAV_OUT_WSUP] : GEN_SZ_W_SUPPLY;
+    out[US_VAV_OUT_M] = pw[4];
+    out[US_VAV_OUT_T] = ztav;
+    out[US_VAV_OUT_W] = w_avg;
+    out[US_VAV_OUT_TSET] = (pw[7] < -1.0f && m_max > US_VAV_SMALL_FLOW)
+        ? ztav + pw[7] / (us_vav_cp(w_sup) * m_max) : US_VAV_NO_SETPOINT;
+    out[US_VAV_OUT_RHE] = pw[5];
+    out[US_VAV_OUT_RHH] = pw[6];
+}
+
+GPUSIM_FN void gen_vav_building_step(
+    int z0, int z1, int hr, int is_warmup, float dt_sec, float t_oa, float w_oa, float wb, float pb,
+    GPUSIM_GLOBAL_CONST float *zone_sys, GPUSIM_GLOBAL float *zone_sys_out
+) {
+    for (int lz = z0; lz < z1; ++lz) {
+        GPUSIM_GLOBAL_CONST float *ls = zone_sys + (long long)lz * GEN_SYS_STRIDE;
+        if ((int)ls[0] >= US_OT_WSHP && (int)ls[US_OT_Z_LEAD] == 0 && ls[US_SZ_P_DESIGN] > 0.0f) {
+            us_ot_building_step(
+                (int)ls[0], lz, z1, hr, is_warmup, dt_sec, zone_sys, zone_sys_out, GEN_SYS_STRIDE,
+                GEN_SYS_OUT_STRIDE, GEN_SYS_OUT_HDR
+            );
+            continue;
+        }
+        if ((int)ls[0] != US_VAV_TYPE || (int)ls[US_VAV_Z_LEAD] != 0 || ls[US_VAV_Z_DESIGN] <= 0.0f) continue;
+        GPUSIM_GLOBAL_CONST float *p = ls + US_VAV_BASE;
+        GPUSIM_GLOBAL float *out = zone_sys_out + (long long)lz * GEN_SYS_OUT_STRIDE;
+        float rho_std = us_vav_rho(pb, 20.0f, 0.0f);
+        float m_sys = 0.0f, m_max = 0.0f, mt = 0.0f, mw = 0.0f, oa = 0.0f, rhe = 0.0f, rhh = 0.0f;
+        float t_set = US_VAV_NO_SETPOINT;
+        for (int z = lz; z < z1; ++z) {
+            GPUSIM_GLOBAL_CONST float *zs = zone_sys + (long long)z * GEN_SYS_STRIDE;
+            if ((int)zs[0] != US_VAV_TYPE || z + (int)zs[US_VAV_Z_LEAD] != lz) continue;
+            GPUSIM_GLOBAL float *zo = zone_sys_out + (long long)z * GEN_SYS_OUT_STRIDE;
+            float m = zo[US_VAV_OUT_M];
+            m_sys += m;
+            m_max += zs[US_VAV_Z_DESIGN] * rho_std;
+            mt += m * zo[US_VAV_OUT_T];
+            mw += m * zo[US_VAV_OUT_W];
+            oa += zs[GEN_SYS_HDR + hr];
+            rhe += zo[US_VAV_OUT_RHE];
+            rhh += zo[US_VAV_OUT_RHH];
+            t_set = GPUSIM_FMIN(t_set, zo[US_VAV_OUT_TSET]);
+        }
+        if (m_sys <= US_VAV_SMALL_FLOW) continue;
+        if (t_set >= US_VAV_NO_SETPOINT) t_set = p[US_VAV_T_MAX];
+        t_set = us_vav_clip(t_set, p[US_VAV_T_MIN], p[US_VAV_T_MAX]);
+        float t_cond = out[US_VAV_OUT_INIT] > 0.5f ? out[US_VAV_OUT_TCND] : p[US_VAV_CND_T];
+        UsVavOut o;
+        us_vav_system_step(
+            p, m_sys, m_max, mt / m_sys, mw / m_sys, t_set, oa * rho_std, rhe, rhh,
+            t_oa, w_oa, wb, pb, t_cond, &o
+        );
+        out[US_VAV_OUT_INIT] = 1.0f;
+        out[US_VAV_OUT_TSUP] = o.t_sup;
+        out[US_VAV_OUT_WSUP] = o.w_sup;
+        out[US_VAV_OUT_TCND] = o.t_cond;
+        if (is_warmup) continue;
+        GPUSIM_GLOBAL float *e = out + GEN_SYS_OUT_HDR;
+        e[hr] += o.coil_heat_w * dt_sec;
+        e[8760 + hr] += o.coil_cool_w * dt_sec;
+        e[2 * 8760 + hr] += o.coil_lat_w * dt_sec;
+        e[3 * 8760 + hr] += o.fan_w * dt_sec;
+        e[4 * 8760 + hr] += o.cool_w * dt_sec;
+        e[5 * 8760 + hr] += o.heat_elec_w * dt_sec;
+        e[6 * 8760 + hr] += o.gas_w * dt_sec;
+        e[7 * 8760 + hr] += o.pump_w * dt_sec;
+        e[8 * 8760 + hr] += o.tower_w * dt_sec;
+    }
 }
 
 GPUSIM_FN void gen_step_building(
@@ -1115,7 +1268,7 @@ GPUSIM_FN void gen_step_building(
 
         float zt_new, w_new, sh, th, sc, tc;
         float coil_h, coil_c, coil_lat, flow_h, flow_c;
-        float pw[4];
+        float pw[8];
         GPUSIM_GLOBAL float *sz_state = has_sys ? zone_sys_out + (long long)z * GEN_SYS_OUT_STRIDE : 0;
         GPUSIM_GLOBAL_CONST float *sys = 0;
         if (has_sys && zone_sys[(long long)z * GEN_SYS_STRIDE] > 0.5f) sys = zone_sys + (long long)z * GEN_SYS_STRIDE;
@@ -1159,11 +1312,11 @@ GPUSIM_FN void gen_step_building(
 
             float acc_zt = 0.0f, acc_w = 0.0f, acc_e = 0.0f, acc_cool_j = 0.0f, acc_sen = 0.0f;
             float acc_ch = 0.0f, acc_cc = 0.0f, acc_cl = 0.0f, acc_fh = 0.0f, acc_fc = 0.0f;
-            float acc_pw[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            float acc_pw[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
             for (int ss = 0; ss < n_sub; ++ss) {
                 float zts, wns, shs, ths, scs, tcs;
                 float chs, ccs, cls, fhs, fcs;
-                float pws_sub[4];
+                float pws_sub[8];
                 gen_zone_sys_step(
                     sys, hr, t_out_z, b_mat, b_w, pb_site, vol, dt_sub_sec,
                     b_dsx, b_dsw, sum_ha, sum_hat, mcpv, vamfl, mcptv,
@@ -1183,7 +1336,7 @@ GPUSIM_FN void gen_step_building(
                 acc_ch += chs * dt_sub_sec;
                 acc_cc += ccs * dt_sub_sec;
                 acc_cl += cls * dt_sub_sec;
-                for (int k = 0; k < 4; ++k) acc_pw[k] += pws_sub[k] * frac_sub;
+                for (int k = 0; k < 8; ++k) acc_pw[k] += pws_sub[k] * frac_sub;
                 acc_fh += fhs * frac_sub;
                 acc_fc += fcs * frac_sub;
             }
@@ -1191,7 +1344,7 @@ GPUSIM_FN void gen_step_building(
             ztav = acc_zt; w_avg = acc_w;
             heat_j = acc_e; cool_j = acc_cool_j; sen_w = acc_sen;
             coil_h_j = acc_ch; coil_c_j = acc_cc; coil_lat_j = acc_cl; flow_h = acc_fh; flow_c = acc_fc;
-            for (int k = 0; k < 4; ++k) pw[k] = acc_pw[k];
+            for (int k = 0; k < 8; ++k) pw[k] = acc_pw[k];
             for (int k = 0; k < 4; ++k) { dsxmat[z * 4 + k] = b_dsx[k]; dsw_prev[z * 4 + k] = b_dsw[k]; }
         }
 
@@ -1203,11 +1356,18 @@ GPUSIM_FN void gen_step_building(
             out[GEN_SYS_OUT_HDR + 8760 + hr] += coil_c_j;
             out[GEN_SYS_OUT_HDR + 17520 + hr] += coil_lat_j;
             for (int k = 0; k < 4; ++k) out[GEN_SYS_OUT_HDR + (3 + k) * 8760 + hr] += pw[k] * dt_zone_sec;
-            if (sys && (int)sys[0] == US_SZ_TYPE && sys[US_SZ_P_DESIGN] <= 0.0f) {
+            if (sys && (int)sys[0] >= US_SZ_TYPE && sys[US_SZ_P_DESIGN] <= 0.0f) {
                 gen_zone_sz_sizing(
                     out, sph, heat_j / dt_zone_sec, cool_j / dt_zone_sec, ztav, w_avg, t_site, w_site
                 );
             }
+        }
+
+        if (sys && (int)sys[0] == US_VAV_TYPE && sys[US_VAV_Z_DESIGN] > 0.0f) {
+            gen_vav_zone_record(sys, zone_sys_out + (long long)z * GEN_SYS_OUT_STRIDE, pw, ztav, w_avg, pb_site);
+        }
+        if (sys && (int)sys[0] >= US_OT_WSHP && sys[US_SZ_P_DESIGN] > 0.0f) {
+            us_ot_record(zone_sys_out + (long long)z * GEN_SYS_OUT_STRIDE, pw);
         }
 
         t_mat[z] = zt_new;
@@ -1230,6 +1390,12 @@ GPUSIM_FN void gen_step_building(
             if (ztav > *day_max_t_io) *day_max_t_io = ztav;
             if (ztav < *day_min_t_io) *day_min_t_io = ztav;
         }
+    }
+
+    if (has_sys) {
+        gen_vav_building_step(
+            z0, z1, hr, is_warmup, dt_zone_sec, t_site, w_site, wb_site, pb_site, zone_sys, zone_sys_out
+        );
     }
 
     if (!is_warmup) {
@@ -1780,7 +1946,7 @@ GPUSIM_FN void gen_step_zone(
 
     float zt_new, w_new, sh, th, sc, tc;
     float coil_h, coil_c, coil_lat, flow_h, flow_c;
-    float pw[4];
+    float pw[8];
     GPUSIM_GLOBAL float *sz_state = has_sys ? zone_sys_out + (long long)z * GEN_SYS_OUT_STRIDE : 0;
     GPUSIM_GLOBAL_CONST float *sys = 0;
     if (has_sys && zone_sys[(long long)z * GEN_SYS_STRIDE] > 0.5f) sys = zone_sys + (long long)z * GEN_SYS_STRIDE;
@@ -1824,11 +1990,11 @@ GPUSIM_FN void gen_step_zone(
 
         float acc_zt = 0.0f, acc_w = 0.0f, acc_e = 0.0f, acc_cool_j = 0.0f, acc_sen = 0.0f;
         float acc_ch = 0.0f, acc_cc = 0.0f, acc_cl = 0.0f, acc_fh = 0.0f, acc_fc = 0.0f;
-        float acc_pw[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float acc_pw[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         for (int ss = 0; ss < n_sub; ++ss) {
             float zts, wns, shs, ths, scs, tcs;
             float chs, ccs, cls, fhs, fcs;
-            float pws_sub[4];
+            float pws_sub[8];
             gen_zone_sys_step(
                 sys, hr, t_out_z, b_mat, b_w, pb_site, vol, dt_sub_sec,
                 b_dsx, b_dsw, sum_ha, sum_hat, mcpv, vamfl, mcptv,
@@ -1848,7 +2014,7 @@ GPUSIM_FN void gen_step_zone(
             acc_ch += chs * dt_sub_sec;
             acc_cc += ccs * dt_sub_sec;
             acc_cl += cls * dt_sub_sec;
-            for (int k = 0; k < 4; ++k) acc_pw[k] += pws_sub[k] * frac_sub;
+            for (int k = 0; k < 8; ++k) acc_pw[k] += pws_sub[k] * frac_sub;
             acc_fh += fhs * frac_sub;
             acc_fc += fcs * frac_sub;
         }
@@ -1856,7 +2022,7 @@ GPUSIM_FN void gen_step_zone(
         ztav = acc_zt; w_avg = acc_w;
         heat_j = acc_e; cool_j = acc_cool_j; sen_w = acc_sen;
         coil_h_j = acc_ch; coil_c_j = acc_cc; coil_lat_j = acc_cl; flow_h = acc_fh; flow_c = acc_fc;
-        for (int k = 0; k < 4; ++k) pw[k] = acc_pw[k];
+        for (int k = 0; k < 8; ++k) pw[k] = acc_pw[k];
         for (int k = 0; k < 4; ++k) { dsxmat[z * 4 + k] = b_dsx[k]; dsw_prev[z * 4 + k] = b_dsw[k]; }
     }
 
@@ -1868,11 +2034,18 @@ GPUSIM_FN void gen_step_zone(
         out[GEN_SYS_OUT_HDR + 8760 + hr] += coil_c_j;
         out[GEN_SYS_OUT_HDR + 17520 + hr] += coil_lat_j;
         for (int k = 0; k < 4; ++k) out[GEN_SYS_OUT_HDR + (3 + k) * 8760 + hr] += pw[k] * dt_zone_sec;
-        if (sys && (int)sys[0] == US_SZ_TYPE && sys[US_SZ_P_DESIGN] <= 0.0f) {
+        if (sys && (int)sys[0] >= US_SZ_TYPE && sys[US_SZ_P_DESIGN] <= 0.0f) {
             gen_zone_sz_sizing(
                 out, sph, heat_j / dt_zone_sec, cool_j / dt_zone_sec, ztav, w_avg, t_site, w_site
             );
         }
+    }
+
+    if (sys && (int)sys[0] == US_VAV_TYPE && sys[US_VAV_Z_DESIGN] > 0.0f) {
+        gen_vav_zone_record(sys, zone_sys_out + (long long)z * GEN_SYS_OUT_STRIDE, pw, ztav, w_avg, pb_site);
+    }
+    if (sys && (int)sys[0] >= US_OT_WSHP && sys[US_SZ_P_DESIGN] > 0.0f) {
+        us_ot_record(zone_sys_out + (long long)z * GEN_SYS_OUT_STRIDE, pw);
     }
 
     t_mat[z] = zt_new;

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 
+from openubem.gpusim import us_other_systems
 from openubem.gpusim.subset import ParsedIdfObject, parse_expidf
 
 _DESIGN_DAY_KEYWORDS: tuple[str, ...] = ("winterdesignday", "summerdesignday")
@@ -289,6 +290,103 @@ def _single_zone_blocks(objects: list[ParsedIdfObject]) -> list[str]:
     ]
 
 
+_VAV_TEMPLATE_TYPES = (
+    "HVACTEMPLATE:THERMOSTAT",
+    "HVACTEMPLATE:ZONE:VAV",
+    "HVACTEMPLATE:SYSTEM:VAV",
+    "HVACTEMPLATE:SYSTEM:PACKAGEDVAV",
+    "HVACTEMPLATE:PLANT:HOTWATERLOOP",
+    "HVACTEMPLATE:PLANT:BOILER",
+    "HVACTEMPLATE:PLANT:CHILLEDWATERLOOP",
+    "HVACTEMPLATE:PLANT:CHILLER",
+    "HVACTEMPLATE:PLANT:TOWER",
+    "SIZING:PARAMETERS",
+)
+
+
+def _covered_vav_zones(objects: list[ParsedIdfObject]) -> set[str]:
+    """Zones of a building whose one VAV system and plant the engine models."""
+    systems = [o for o in objects if o.obj_type.startswith("HVACTEMPLATE:SYSTEM:")]
+    zones = [o for o in objects if o.obj_type.startswith("HVACTEMPLATE:ZONE:")]
+    if len(systems) != 1 or not zones:
+        return set()
+    system = systems[0]
+    packaged = system.obj_type == "HVACTEMPLATE:SYSTEM:PACKAGEDVAV"
+    if not packaged and system.obj_type != "HVACTEMPLATE:SYSTEM:VAV":
+        return set()
+    types = {o.obj_type for o in objects}
+    hot_water = {"HVACTEMPLATE:PLANT:HOTWATERLOOP", "HVACTEMPLATE:PLANT:BOILER"} <= types
+    chilled = {
+        "HVACTEMPLATE:PLANT:CHILLEDWATERLOOP",
+        "HVACTEMPLATE:PLANT:CHILLER",
+        "HVACTEMPLATE:PLANT:TOWER",
+    } <= types
+    cooling = _field(system, 9 if packaged else 8, "TwoSpeedDX" if packaged else "ChilledWater")
+    if cooling.casefold() != ("twospeeddx" if packaged else "chilledwater"):
+        return set()
+    if not packaged and not (chilled and hot_water):
+        return set()
+    central = _field(system, 16 if packaged else 12, "HotWater").casefold()
+    if central not in ("hotwater", "electric") or (central == "hotwater" and not hot_water):
+        return set()
+    for zone in zones:
+        if zone.obj_type != "HVACTEMPLATE:ZONE:VAV":
+            return set()
+        reheat = _field(zone, 14, "HotWater").casefold()
+        if reheat not in ("hotwater", "electric") or (reheat == "hotwater" and not hot_water):
+            return set()
+    return {_field(o, 0).casefold() for o in zones}
+
+
+def _covered_unit_zones(objects: list[ParsedIdfObject]) -> set[str]:
+    """Zones of a building served only by one kind of water heat pump, fan coil or PTAC."""
+    zones = [o for o in objects if o.obj_type.startswith("HVACTEMPLATE:ZONE:")]
+    types = {o.obj_type for o in zones}
+    if len(types) != 1 or any(o.obj_type.startswith("HVACTEMPLATE:SYSTEM:") for o in objects):
+        return set()
+    kind = us_other_systems.ZONE_TEMPLATE_KINDS.get(next(iter(types)))
+    if kind not in us_other_systems.VALIDATED_KINDS:
+        return set()
+    present = [o.obj_type for o in objects]
+    if any(present.count(t) != 1 for t in us_other_systems.PLANT_TYPES[kind]):
+        return set()
+    if not all(us_other_systems.unit_supported(kind, [str(f) for f in o.fields]) for o in zones):
+        return set()
+    return {_field(o, 0).casefold() for o in zones}
+
+
+def _unit_blocks(objects: list[ParsedIdfObject]) -> list[str]:
+    """``OpenUBEM:ZoneUnit`` and ``OpenUBEM:ZoneUnitPlant`` copies for a covered building."""
+    covered = _covered_unit_zones(objects)
+    if not covered:
+        return []
+    blocks = []
+    kinds = set()
+    for o in objects:
+        kind = us_other_systems.ZONE_TEMPLATE_KINDS.get(o.obj_type)
+        if kind is not None:
+            kinds.add(kind)
+            blocks.append(_format_idf_object("OpenUBEM:ZoneUnit", [kind, *o.fields]))
+    wanted = {t for k in kinds for t in us_other_systems.PLANT_TYPES[k]}
+    blocks += [
+        _format_idf_object("OpenUBEM:ZoneUnitPlant", [o.obj_type, *o.fields])
+        for o in objects
+        if o.obj_type in wanted
+    ]
+    return blocks
+
+
+def _vav_blocks(objects: list[ParsedIdfObject]) -> list[str]:
+    """``OpenUBEM:VavTemplate`` copies (template type, template fields) for a covered VAV building."""
+    if not _covered_vav_zones(objects):
+        return []
+    return [
+        _format_idf_object("OpenUBEM:VavTemplate", [o.raw_type, *o.fields])
+        for o in objects
+        if o.obj_type in _VAV_TEMPLATE_TYPES
+    ]
+
+
 def _zone_water_blocks(objects: list[ParsedIdfObject]) -> list[str]:
     """One ``OpenUBEM:ZoneWaterUse`` per ``WaterUse:Equipment`` that heats a zone.
 
@@ -336,6 +434,8 @@ def _zone_fresh_air_blocks(objects: list[ParsedIdfObject]) -> list[str]:
             dsoa_by_name[_field(obj, 0).casefold()] = obj
 
     single_zones = {_field(o, 0).casefold() for o, _ in _single_zone_pairs(objects)}
+    single_zones |= _covered_vav_zones(objects)
+    single_zones |= _covered_unit_zones(objects)
     rows: dict[str, list[tuple[list[str], bool]]] = {}
     for zone in objects:
         if not zone.obj_type.startswith("HVACTEMPLATE:ZONE:"):
@@ -633,6 +733,8 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
     kept_blocks.extend(_zone_skin_loss_blocks(objects))
     kept_blocks.extend(_zone_no_cooling_blocks(objects))
     kept_blocks.extend(_single_zone_blocks(objects))
+    kept_blocks.extend(_vav_blocks(objects))
+    kept_blocks.extend(_unit_blocks(objects))
     kept_blocks.extend(_zone_water_blocks(objects))
     if any(o.obj_type == "WINDOWMATERIAL:SIMPLEGLAZINGSYSTEM" for o in objects):
         kept_blocks.append(_format_idf_object("OpenUBEM:SolarMethod", ["EnergyPlus"]))

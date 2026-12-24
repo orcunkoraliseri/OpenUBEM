@@ -896,3 +896,15 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Open:** the people-heat constants were written from memory and match one EnergyPlus run (0.2 %); not found by search in our copy of the Engineering Reference, source line still to be cited. Quick-service restaurant cooling -6.8 % (n=9). One supermarket heating -53 %. PEOPLE with a numeric sensible fraction still use 0.6.
 - **Test status:** 8 known failures only; 160 European homes byte-identical. Card path not run yet for this change.
 - **Resources, owner 2026-12-24 evening:** Colab and Speed NVIDIA cards allowed for this work (replaces the earlier "not used" ruling). Account limit on Speed: 4 cards in total, shared with the other projects.
+- **Held-out rule slip (T25e, 2026-12-24, reported by the worker):** one command read all U.S. input files with `cat`, held-out ones included, to count people settings. By the worker's report it printed no building content, names or counts, returned nothing for the U.S. files, and nothing from it was used. No held-out result or score was opened. The manager repeated the count on development files only.
+
+#### T26c, T26e, T26f: large-building systems, water heat pump, cooling-plant start rule, completed 2026-12-24 (pass lines partly missed)
+- **Merged:** `t26c.patch`, `t26f.patch`, `t26e.patch` joined; one call in `us_other.h` adapted by the manager to the new coil function (tolerance 0 for fan coils, as before). Test data file `us_vav_samples.npz` added to git: it was ignored, so the tests failed in a clean copy.
+- **60 large development buildings, manager rescored:** heating -3.3 %, cooling -5.7 % (FAIL), fans -0.5 %, pumps -8.9 % (FAIL), total +0.1 %. Before T26f: cooling -9.0 %, pumps -13.7 %. Median total 0.5 %, worst 4.2 %.
+- **Water heat pump (builder numbers, 17 buildings):** pass. Fan coil (8) and PTAC (1) miss a line and stay switched off.
+- **Remaining cause:** no moisture from people and equipment in the room balance (FINDING 307). Task T26g.
+- **Test status on the joined copy:** 27 + 41 + 62 + 70 passed, 0 failed. Slow known-failure files (`test_m5`, `test_m6`, `test_m8`, `test_stage_*`) not repeated on it. 160 European homes: byte-identical.
+- **Real card (Colab L4, code `45ce9d2cd`):** 160 European homes, pooled heating -0.0001 % against the processor; 200 U.S. buildings, largest total difference 0.005 kWh/m2. 5 card tests failed at `general_cuda.py:1142`, not yet explained. Time for the 160 homes: 1,587 s on the card, 366 s on the Mac processor. The Speed card finished the 200 U.S. buildings in 722 s; numbers not compared yet.
+- **Code review (Gemini, 15 findings):** 1, 2, 3 and 5 confirmed in the code by the manager; 4 found separately by the T26f builder; the others to be reproduced.
+- **T28 U.S. run tools:** first version, not merged (`shift2/patches/t28u.patch`).
+- **Handoff:** second Gemini shift prepared; five builder prompts (T26g, T25f, T28b, T28c, T27) linked from the manager prompt. The work folder and all test material are in `~/openubem_us_savings_run_2026-12-23/shift2/`.

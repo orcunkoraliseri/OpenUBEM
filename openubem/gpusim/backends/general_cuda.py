@@ -734,6 +734,14 @@ __global__ void gen_zone_block_kernel(
                 GEN_ZONE_PHASE(GEN_ZONE_END, 0);
             }
             __syncthreads();
+            if (leader && has_sys) {
+                int w_off = site_idx[b] * n_weather_steps + step;
+                gen_vav_building_step(
+                    zone_offset[b], zone_offset[b + 1], step / sph, is_warmup, 3600.0f / (float)sph,
+                    w_t_db[w_off], w_hum_rat[w_off], w_wb[w_off], w_pb[w_off], zone_sys, zone_sys_out
+                );
+            }
+            if (has_sys) __syncthreads();
             if (leader) {
                 int z0 = zone_offset[b];
                 int z1 = zone_offset[b + 1];
@@ -786,10 +794,10 @@ def _compile_general_cuda_module():
     import cupy as cp
 
     header_src = _HEADER_PATH.read_text(encoding="utf-8")
-    header_src = header_src.replace(
-        '#include "us_single_zone.h"',
-        (_KERNEL_DIR / "us_single_zone.h").read_text(encoding="utf-8"),
-    )
+    for name in ("us_single_zone.h", "us_vav.h", "us_other.h"):
+        header_src = header_src.replace(
+            f'#include "{name}"', (_KERNEL_DIR / name).read_text(encoding="utf-8")
+        )
     full_src = _CUDA_WRAPPER_SRC.replace('#include "general_common.h"', header_src)
     options = ("--use_fast_math",)
     mod = cp.RawModule(code=full_src, options=options)
@@ -830,6 +838,8 @@ class GeneralSimResult:
     hourly_cooling_elec_j: np.ndarray | None = None   # [B, 8760] float64
     hourly_heating_elec_j: np.ndarray | None = None   # [B, 8760] float64
     hourly_heating_gas_j: np.ndarray | None = None    # [B, 8760] float64
+    hourly_pump_j: np.ndarray | None = None
+    hourly_tower_j: np.ndarray | None = None
     bldg_hvac_covered: np.ndarray | None = None       # [B] bool
 
 

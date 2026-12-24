@@ -52,7 +52,7 @@ from openubem.gpusim.viewfactors import (
     calc_script_f,
     fix_view_factors,
 )
-from openubem.gpusim import us_systems
+from openubem.gpusim import us_other_systems, us_systems, us_vav
 from openubem.gpusim.weather import WeatherSeries
 
 BOUND_GROUND = 5
@@ -69,13 +69,22 @@ TERRAIN_MAP: dict[str, int] = {
 
 MAX_MODES: int = 12
 
-SYS_HDR: int = 32
+SYS_HDR: int = 192
 SYS_STRIDE: int = SYS_HDR + 2 * 8760
 SYS_OUT_HDR: int = 68
-SYS_OUT_STRIDE: int = SYS_OUT_HDR + 7 * 8760
+SYS_OUT_STRIDE: int = SYS_OUT_HDR + 9 * 8760
 SYS_TYPES: dict[str, int] = {"singlefan": 1, "vavproportional": 2, "vavfixed": 3}
 SYS_SINGLE_ZONE: int = 4
-_HVAC_OUTPUTS = ("hourly_fan_j", "hourly_cooling_elec_j", "hourly_heating_elec_j", "hourly_heating_gas_j")
+SYS_VAV_PLANT: int = 5
+SYS_VAV_BASE: int = 32
+_HVAC_OUTPUTS = (
+    "hourly_fan_j",
+    "hourly_cooling_elec_j",
+    "hourly_heating_elec_j",
+    "hourly_heating_gas_j",
+    "hourly_pump_j",
+    "hourly_tower_j",
+)
 
 GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
     {
@@ -127,6 +136,9 @@ GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
         "OPENUBEM:ZONESKINLOSS",
         "OPENUBEM:ZONENOCOOLING",
         "OPENUBEM:SINGLEZONESYSTEM",
+        "OPENUBEM:VAVTEMPLATE",
+        "OPENUBEM:ZONEUNIT",
+        "OPENUBEM:ZONEUNITPLANT",
         "OPENUBEM:ZONEWATERUSE",
         "OUTPUT:VARIABLE",
         "OUTPUT:VARIABLEDICTIONARY",
@@ -585,11 +597,11 @@ def needs_sizing(batch: GeneralBatch) -> bool:
 
 def sizing_batch(batch: GeneralBatch) -> GeneralBatch:
     """Copy of the batch for the sizing pass: no outdoor air, systems always on."""
-    if batch.steps_per_hour > 12 and any("single_zone" in (i or {}) for i in batch.zone_sys_info):
+    if batch.steps_per_hour > 12 and any("single_zone" in (i or {}) or "vav" in (i or {}) or "unit" in (i or {}) for i in batch.zone_sys_info):
         raise ValueError("Single-zone systems support at most 12 steps per hour")
     zone_sys = batch.zone_sys.copy()
     zone_sys[:, 2] = 0.0
-    zone_sys[:, SYS_HDR + 8760 :] = 1.0
+    zone_sys[:, SYS_HDR + 8760 : SYS_HDR + 17520] = 1.0
     return replace(
         batch, zone_sys=zone_sys, zone_sys_sized=True, **_sizing_calendar(batch)
     )
@@ -650,8 +662,16 @@ def size_zone_systems(batch: GeneralBatch, peak_flow: np.ndarray) -> GeneralBatc
     """
     zone_sys = batch.zone_sys.copy()
     vav: dict[tuple[int, str], list[int]] = {}
+    plants: dict[tuple[int, str], list[int]] = {}
+    units: dict[int, list[int]] = {}
     for z, info in enumerate(batch.zone_sys_info):
         if info is None:
+            continue
+        if "unit" in info:
+            units.setdefault(int(batch.zone_bldg_idx[z]), []).append(z)
+            continue
+        if "vav" in info:
+            plants.setdefault((int(batch.zone_bldg_idx[z]), info["group"]), []).append(z)
             continue
         if "single_zone" in info:
             _size_single_zone(zone_sys[z], info, peak_flow[z])
@@ -677,11 +697,91 @@ def size_zone_systems(batch: GeneralBatch, peak_flow: np.ndarray) -> GeneralBatc
             zone_sys[z, SYS_HDR : SYS_HDR + 8760] = (
                 oa_sum * float(zone_sys[z, 2]) / design_sum
             )
+    for members in units.values():
+        _size_zone_units(zone_sys, batch.zone_sys_info, members, peak_flow)
+    for members in plants.values():
+        _size_vav_plant(zone_sys, batch.zone_sys_info, members, peak_flow)
     has_cooling = batch.zone_has_cooling.copy()
     for z, info in enumerate(batch.zone_sys_info):
         if info is not None and info.get("no_cooling_coil"):
             has_cooling[z] = 0
     return replace(batch, zone_sys=zone_sys, zone_has_cooling=has_cooling, zone_sys_sized=True)
+
+
+def _size_zone_units(
+    zone_sys: np.ndarray,
+    infos: list[dict[str, Any] | None],
+    members: list[int],
+    peaks: np.ndarray,
+) -> None:
+    """Size the zone units and water loop of one building and fill the zone headers."""
+    first = infos[members[0]]["unit"]
+    records = [
+        {
+            "heat": [float(v) for v in peaks[z, 4:9]],
+            "cool": [float(v) for v in peaks[z, 9:14]],
+            "sf_heat": infos[z]["sf_heat"],
+            "sf_cool": infos[z]["sf_cool"],
+            "v_oa": infos[z]["v_oa"],
+            "supply_max": infos[z]["supply_max"],
+            "t_cool": infos[z]["t_cool"],
+            "t_heat": infos[z]["t_heat"],
+        }
+        for z in members
+    ]
+    rows, params = us_other_systems.size_units(first["kind"], first["spec"], records, first["elevation"])
+    lead = min(members)
+    for z, row in zip(members, rows):
+        zone_sys[z, :SYS_HDR] = 0.0
+        zone_sys[z, 0] = us_other_systems.KIND_CODES[first["kind"]]
+        zone_sys[z, 7] = lead - z
+        for k, v in row.items():
+            zone_sys[z, k] = v
+    zone_sys[lead, SYS_VAV_BASE : SYS_VAV_BASE + len(params)] = params
+
+
+def _size_vav_plant(
+    zone_sys: np.ndarray,
+    infos: list[dict[str, Any] | None],
+    members: list[int],
+    peaks: np.ndarray,
+) -> None:
+    """Size one VAV air system and its plant and fill the zone headers."""
+    first = infos[members[0]]["vav"]
+    by_name = {infos[z]["vav"]["zone"].name.casefold(): z for z in members}
+    zones = [s for s in first["spec"].zones if s.name.casefold() in by_name]
+    order = [by_name[s.name.casefold()] for s in zones]
+    if len(order) != len(members):
+        raise ValueError("VAV system: zone list does not match the building zones")
+    spec = replace(first["spec"], zones=tuple(zones))
+    records: dict[str, list[list[float]]] = {}
+    for key, start, factor in (("heat", 4, "sf_heat"), ("cool", 9, "sf_cool")):
+        records[key] = []
+        for z in order:
+            row = [float(v) for v in peaks[z, start : start + 5]]
+            row[0] *= infos[z][factor]
+            records[key].append(row)
+    sizes = us_vav.size_from_zone_peaks(
+        spec,
+        records["cool"],
+        records["heat"],
+        [infos[z]["v_oa"] for z in order],
+        us_systems.std_pressure(first["elevation"]),
+    )
+    lead = min(members)
+    for k, z in enumerate(order):
+        z_spec = spec.zones[k]
+        electric = z_spec.reheat_type.casefold() == "electric"
+        zone_sys[z, 0] = SYS_VAV_PLANT
+        zone_sys[z, 1] = 1.0 if electric else 0.0
+        zone_sys[z, 2] = sizes.zone_max_flow_m3_s[k]
+        zone_sys[z, 3] = z_spec.min_flow_frac
+        zone_sys[z, 4] = spec.cool_supply_min_c
+        zone_sys[z, 5] = z_spec.max_reheat_temp_c
+        zone_sys[z, 6] = sizes.zone_reheat_cap_w[k] if electric else 0.0
+        zone_sys[z, 7] = lead - z
+        zone_sys[z, 8] = 1.0 if not electric and z_spec.damper_action.casefold() == "reverse" else 0.0
+    zone_sys[lead, SYS_VAV_BASE : SYS_VAV_BASE + us_vav.VAV_PARAM_COUNT] = us_vav.vav_params(spec, sizes, first.get("ep_coil_tol", True))
 
 
 def _size_single_zone(row: np.ndarray, info: dict[str, Any], peaks: np.ndarray) -> None:
@@ -779,7 +879,7 @@ def coil_outputs(
     covered = np.zeros(batch.batch_size, dtype=bool)
     covered[np.asarray(batch.zone_bldg_idx)] = True
     for z, info in enumerate(batch.zone_sys_info):
-        if batch.zone_has_hvac[z] and (info is None or "single_zone" not in info):
+        if batch.zone_has_hvac[z] and (info is None or not ("single_zone" in info or "vav" in info or "unit" in info)):
             covered[batch.zone_bldg_idx[z]] = False
     result["bldg_hvac_covered"] = covered
     return result
@@ -1562,6 +1662,35 @@ def _compile_one_general_building(
             ],
             axis=1,
         )
+    vav_objects = by_type.get("OPENUBEM:VAVTEMPLATE", [])
+    if vav_objects:
+        vav_spec = us_vav.parse_vav_system(
+            "\n".join(
+                ",\n".join([_field(obj, i) for i in range(len(obj.fields))]) + ";"
+                for obj in vav_objects
+            )
+        )
+        elevation = _float_field(by_type["SITE:LOCATION"][0], 4)
+        for z_spec in vav_spec.zones:
+            zd = zones_data[zone_key_to_local[z_spec.name.casefold()]]
+            zd["sys"]["type"] = SYS_VAV_PLANT
+            zd["sys"]["vav"] = {"spec": vav_spec, "zone": z_spec, "elevation": elevation}
+
+    unit_plant = {
+        _field(obj, 0).upper(): [_field(obj, i) for i in range(1, len(obj.fields))]
+        for obj in by_type.get("OPENUBEM:ZONEUNITPLANT", [])
+    }
+    for obj in by_type.get("OPENUBEM:ZONEUNIT", []):
+        kind = _field(obj, 0)
+        fields = [_field(obj, i) for i in range(1, len(obj.fields))]
+        zd = zones_data[zone_key_to_local[fields[0].casefold()]]
+        zd["sys"]["type"] = us_other_systems.KIND_CODES[kind]
+        zd["sys"]["unit"] = {
+            "kind": kind,
+            "spec": us_other_systems.unit_spec(kind, fields, unit_plant),
+            "elevation": _float_field(by_type["SITE:LOCATION"][0], 4),
+        }
+
     for obj in by_type.get("OPENUBEM:SINGLEZONESYSTEM", []):
         zd = zones_data[zone_key_to_local[_field(obj, 0).casefold()]]
         zd["sys"]["type"] = SYS_SINGLE_ZONE
@@ -1679,6 +1808,7 @@ def compile_general_batch(
     self_shading: bool = True,
     horizon_shading: bool = True,
     rain_wetting: bool = True,
+    vav_ep_coil_tolerance: bool = True,
 ) -> GeneralBatch:
     """Compile a batch of arbitrary S0/S1/S2a/S3/S2b IDFs in parallel into flat CSR."""
     n_bldg = len(idf_paths)
@@ -1712,13 +1842,16 @@ def compile_general_batch(
     else:
         compiled = [_work(i) for i in range(n_bldg)]
 
-    return pack_compiled_general_buildings(compiled, site_indices, building_ids=ids)
+    return pack_compiled_general_buildings(
+        compiled, site_indices, building_ids=ids, vav_ep_coil_tolerance=vav_ep_coil_tolerance
+    )
 
 
 def pack_compiled_general_buildings(
     compiled: list[dict[str, Any]],
     site_indices: np.ndarray,
     building_ids: list[str] | None = None,
+    vav_ep_coil_tolerance: bool = True,
 ) -> GeneralBatch:
     """Pack a list of compiled building dicts into a flat-CSR ``GeneralBatch``."""
     n_bldg = len(compiled)
@@ -2041,6 +2174,9 @@ def pack_compiled_general_buildings(
 
     zone_sys = None
     zone_sys_info = [zd["sys"] for item in compiled for zd in item["zones"]]
+    for info in zone_sys_info:
+        if info is not None and "vav" in info:
+            info["vav"]["ep_coil_tol"] = vav_ep_coil_tolerance
     if any(info is not None for info in zone_sys_info):
         zone_sys = np.zeros((z_total, SYS_STRIDE), dtype=np.float32)
         for z, info in enumerate(zone_sys_info):

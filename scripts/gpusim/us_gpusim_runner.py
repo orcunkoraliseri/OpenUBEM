@@ -899,12 +899,14 @@ def _convert_building_hourly_and_annual(
         cool_elec_hr = res.hourly_cooling_elec_j[b_idx] / 3.6e6
         heat_elec_hr = res.hourly_heating_elec_j[b_idx] / 3.6e6
         heat_gas_hr = res.hourly_heating_gas_j[b_idx] / 3.6e6
+        pump_hr = res.hourly_pump_j[b_idx] / 3.6e6
     else:
         entry = cop_table.get(rec.archetype_id, cop_table["OpenUBEMUnknown"])
         cool_cop = float(entry.get("cooling_cop") or 3.0)
         raw_eff = entry.get("heating_efficiency")
         htg_eff = float(raw_eff) if raw_eff is not None else 0.8
         fan_hr = np.zeros(8760, dtype=np.float64)
+        pump_hr = np.zeros(8760, dtype=np.float64)
         cool_elec_hr = cool_th_hr / max(cool_cop, 1.0e-6)
         if str(entry.get("heating_coil_type") or "Gas") == "Electric":
             heat_elec_hr = heat_th_hr / max(htg_eff, 1.0e-6)
@@ -917,7 +919,7 @@ def _convert_building_hourly_and_annual(
     equip_hr = equip_kwh_hr[b_idx]
     gas_eq_hr = gas_equip_kwh_hr[b_idx]
 
-    elec_hr = lights_hr + equip_hr + fan_hr + cool_elec_hr + heat_elec_hr
+    elec_hr = lights_hr + equip_hr + fan_hr + pump_hr + cool_elec_hr + heat_elec_hr
     gas_hr = gas_eq_hr + heat_gas_hr
 
     area = max(rec.floor_area_m2, 1.0e-6)
@@ -937,7 +939,7 @@ def _convert_building_hourly_and_annual(
             "heating_eui_kwh_m2": heat_gas_kwh / area,
             "cooling_eui_kwh_m2": cool_elec_kwh / area,
             "lighting_eui_kwh_m2": lights_kwh / area,
-            "equipment_eui_kwh_m2": (equip_kwh + heat_elec_kwh + float(np.sum(fan_hr))) / area,
+            "equipment_eui_kwh_m2": (equip_kwh + heat_elec_kwh + float(np.sum(fan_hr + pump_hr))) / area,
             "cooking_eui_kwh_m2": gas_eq_kwh / area,
         },
         state,
@@ -1082,6 +1084,7 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
                 compiled,
                 site_indices,
                 building_ids=[r.stem for r in chunk],
+                vav_ep_coil_tolerance=args.vav_coil_tolerance,
             )
             res, l_hr, e_hr, g_hr = _run_batch_sim(
                 batch, site_weathers, backend, max_workers=eff_workers
@@ -1375,6 +1378,7 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                 compiled,
                 site_indices,
                 building_ids=[r.stem for r in chunk],
+                vav_ep_coil_tolerance=args.vav_coil_tolerance,
             )
 
             # 1. Baseline simulation for this chunk
@@ -1423,6 +1427,7 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                             sub_comp,
                             sub_si,
                             building_ids=[r.stem for r in sub_recs],
+                            vav_ep_coil_tolerance=args.vav_coil_tolerance,
                         )
                         sub_patched, _ = apply_scenario_patch_to_batch(
                             sub_base, sub_deltas, scell.measure_ids
@@ -1650,9 +1655,10 @@ def _case_row_from_sim(
         heating_eui = float(np.sum(heating_j)) / 3.6e6 / area
         cooling_eui = float(np.sum(res.hourly_cooling_elec_j[b_idx])) / 3.6e6 / area
         fans_eui = float(np.sum(res.hourly_fan_j[b_idx])) / 3.6e6 / area
-        pumps_eui = 0.0
+        pumps_eui = float(np.sum(res.hourly_pump_j[b_idx])) / 3.6e6 / area
+        tower_eui = float(np.sum(res.hourly_tower_j[b_idx])) / 3.6e6 / area
     else:
-        heating_eui = cooling_eui = fans_eui = pumps_eui = float("nan")
+        heating_eui = cooling_eui = fans_eui = pumps_eui = tower_eui = float("nan")
 
     z_temps = _zone_hourly_temps(res, z_start, z_end, sim_sph)
     other = compute_other_energy(raw_idf_text, weather_hr, zone_temps_c=z_temps)
@@ -1688,6 +1694,7 @@ def _case_row_from_sim(
         "cooling_eui_kwh_m2": cooling_eui,
         "fans_eui_kwh_m2": fans_eui,
         "pumps_eui_kwh_m2": pumps_eui,
+        "tower_eui_kwh_m2": tower_eui,
         "heat_rejection_eui_kwh_m2": oe["heat_rejection_eui_kwh_m2"],
         "lighting_eui_kwh_m2": oe["lighting_eui_kwh_m2"],
         "equipment_eui_kwh_m2": oe["equipment_eui_kwh_m2"],
@@ -1835,6 +1842,7 @@ def run_check_physics(args: argparse.Namespace) -> None:
             compiled,
             site_indices,
             building_ids=[r.stem for r in chunk],
+            vav_ep_coil_tolerance=args.vav_coil_tolerance,
         )
         res_b = _run_batch_with_temps(
             base_batch, site_weathers, backend, max_workers=eff_workers
@@ -1925,6 +1933,7 @@ def run_check_physics(args: argparse.Namespace) -> None:
         "city",
         "floor_area_m2",
         *KEY_EUI_COLUMNS,
+        "tower_eui_kwh_m2",
         "dhw_eui_kwh_m2",
         "dhw_elec_eui_kwh_m2",
         "dhw_gas_eui_kwh_m2",
@@ -1986,6 +1995,9 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--device", type=str, default="auto")
             sp.add_argument("--batch-size", type=int, default=256)
             sp.add_argument("--no-shading", action="store_true")
+            sp.add_argument(
+                "--vav-coil-tolerance", action=argparse.BooleanOptionalAction, default=True
+            )
         if cmd_name == "retrofit-scenarios":
             sp.add_argument("--scenario-cells", nargs="*", default=None)
             sp.add_argument("--resume", action="store_true")
