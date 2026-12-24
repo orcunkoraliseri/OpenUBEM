@@ -1504,6 +1504,11 @@ def score_physics_against_key(
 
     pred = pred_df.copy()
     key = key_df.copy()
+    not_covered: set[str] = set()
+    if "hvac_covered" in pred.columns:
+        flags = pred["hvac_covered"].astype(str).str.casefold()
+        not_covered = set(pred.loc[flags != "true", "stem"].astype(str))
+        pred = pred[~pred["stem"].astype(str).isin(not_covered)]
     pred["cell"] = pred["cell"].astype(str)
     pred["stem"] = pred["stem"].astype(str)
     key["cell"] = key["cell"].astype(str)
@@ -1698,6 +1703,7 @@ def score_physics_against_key(
         and all(s["passed"] for s in savings)
     )
     return {
+        "n_not_covered_buildings": len(not_covered),
         "n_matched_cases": int(len(joined)),
         "n_eval_buildings": int(len(eval_rows)),
         "pooled": pooled,
@@ -1719,6 +1725,11 @@ def format_t27_table(score: dict[str, Any]) -> str:
         f"| eval_buildings={score['n_eval_buildings']} "
         f"| overall={'PASS' if score['overall_pass'] else 'FAIL'}"
     )
+    if score.get("n_not_covered_buildings"):
+        lines.append(
+            f"Not covered (no simulated HVAC system), left out: "
+            f"{score['n_not_covered_buildings']} buildings"
+        )
     lines.append("")
     lines.append("1. Pooled EUI (kWh/m2)")
     lines.append(

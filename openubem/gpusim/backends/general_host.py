@@ -152,6 +152,8 @@ typedef struct {
     int32_t has_sys;
     const float *zone_sys;
     float *zone_sys_out;
+    int32_t has_water;
+    const float *zone_water;
 } HostBatchArgs;
 
 static void run_one_building(int b, const HostBatchArgs *a,
@@ -262,7 +264,8 @@ static void run_one_building(int b, const HostBatchArgs *a,
                 a->hourly_heating_j, a->hourly_cooling_j,
                 a->zone_annual_kwh, a->zone_annual_cool_kwh, a->zone_temp_rec,
                 &max_t, &min_t, &max_h,
-                a->has_sys, a->zone_sys, a->zone_sys_out
+                a->has_sys, a->zone_sys, a->zone_sys_out,
+                a->has_water, a->zone_water
             );
         }
         int pass_max = (GPUSIM_FABS(max_t_prev - max_t) <= a->temp_conv_tol[b]);
@@ -325,7 +328,8 @@ static void run_one_building(int b, const HostBatchArgs *a,
             a->hourly_heating_j, a->hourly_cooling_j,
             a->zone_annual_kwh, a->zone_annual_cool_kwh, a->zone_temp_rec,
             &d1, &d2, &d3,
-            a->has_sys, a->zone_sys, a->zone_sys_out
+            a->has_sys, a->zone_sys, a->zone_sys_out,
+                a->has_water, a->zone_water
         );
     }
 }
@@ -517,6 +521,8 @@ class _HostBatchArgs(ctypes.Structure):
         ("has_sys", ctypes.c_int32),
         ("zone_sys", _C_FLOAT_P),
         ("zone_sys_out", _C_FLOAT_P),
+        ("has_water", ctypes.c_int32),
+        ("zone_water", _C_FLOAT_P),
     ]
 
 
@@ -537,6 +543,10 @@ def _find_cpp_compiler() -> str:
 def _load_host_library() -> ctypes.CDLL:
     """Compile on demand and cache the native C++17 shared library."""
     header_src = _HEADER_PATH.read_text(encoding="utf-8")
+    header_src = header_src.replace(
+        '#include "us_single_zone.h"',
+        (_KERNEL_DIR / "us_single_zone.h").read_text(encoding="utf-8"),
+    )
     full_src = _HOST_WRAPPER_SRC.replace('#include "general_common.h"', header_src)
     digest = hashlib.sha256(full_src.encode("utf-8")).hexdigest()[:16]
     if digest in _LOADED_LIBS:
@@ -663,6 +673,7 @@ def run_general_host(
     wu_days = np.zeros(b_size, dtype=np.int32)
 
     has_sys = batch.zone_sys is not None
+    has_water = batch.zone_water is not None
     sys_out = (
         np.zeros((z_tot, SYS_OUT_STRIDE), dtype=np.float32)
         if has_sys
@@ -797,6 +808,8 @@ def run_general_host(
         has_sys=1 if has_sys else 0,
         zone_sys=_f32(batch.zone_sys if has_sys else np.zeros(1, dtype=np.float32)),
         zone_sys_out=sys_out.ctypes.data_as(_C_FLOAT_P),
+        has_water=1 if has_water else 0,
+        zone_water=_f32(batch.zone_water if has_water else np.zeros(1, dtype=np.float32)),
     )
 
     t0 = time.perf_counter()

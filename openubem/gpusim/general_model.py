@@ -52,6 +52,7 @@ from openubem.gpusim.viewfactors import (
     calc_script_f,
     fix_view_factors,
 )
+from openubem.gpusim import us_systems
 from openubem.gpusim.weather import WeatherSeries
 
 BOUND_GROUND = 5
@@ -68,11 +69,13 @@ TERRAIN_MAP: dict[str, int] = {
 
 MAX_MODES: int = 12
 
-SYS_HDR: int = 8
+SYS_HDR: int = 32
 SYS_STRIDE: int = SYS_HDR + 2 * 8760
-SYS_OUT_HDR: int = 2
-SYS_OUT_STRIDE: int = SYS_OUT_HDR + 3 * 8760
+SYS_OUT_HDR: int = 68
+SYS_OUT_STRIDE: int = SYS_OUT_HDR + 7 * 8760
 SYS_TYPES: dict[str, int] = {"singlefan": 1, "vavproportional": 2, "vavfixed": 3}
+SYS_SINGLE_ZONE: int = 4
+_HVAC_OUTPUTS = ("hourly_fan_j", "hourly_cooling_elec_j", "hourly_heating_elec_j", "hourly_heating_gas_j")
 
 GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
     {
@@ -123,6 +126,8 @@ GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
         "OPENUBEM:SOLARMETHOD",
         "OPENUBEM:ZONESKINLOSS",
         "OPENUBEM:ZONENOCOOLING",
+        "OPENUBEM:SINGLEZONESYSTEM",
+        "OPENUBEM:ZONEWATERUSE",
         "OUTPUT:VARIABLE",
         "OUTPUT:VARIABLEDICTIONARY",
         "OUTPUT:TABLE:SUMMARYREPORTS",
@@ -416,6 +421,12 @@ class GeneralBatch:
     zone_sys_info: list[dict[str, Any] | None] | None = None
     zone_sys_sized: bool = False
 
+    zone_water: np.ndarray | None = None        # [Z, 8760, 4] float32
+
+
+WATER_DENSITY: float = 1000.0
+WATER_CP: float = 4180.0
+
 
 def _resolve_hourly_schedule(
     sched_name: str,
@@ -557,6 +568,8 @@ def needs_sizing(batch: GeneralBatch) -> bool:
 
 def sizing_batch(batch: GeneralBatch) -> GeneralBatch:
     """Copy of the batch for the sizing pass: no outdoor air, systems always on."""
+    if batch.steps_per_hour > 12 and any("single_zone" in (i or {}) for i in batch.zone_sys_info):
+        raise ValueError("Single-zone systems support at most 12 steps per hour")
     zone_sys = batch.zone_sys.copy()
     zone_sys[:, 2] = 0.0
     zone_sys[:, SYS_HDR + 8760 :] = 1.0
@@ -578,6 +591,9 @@ def size_zone_systems(batch: GeneralBatch, peak_flow: np.ndarray) -> GeneralBatc
     vav: dict[tuple[int, str], list[int]] = {}
     for z, info in enumerate(batch.zone_sys_info):
         if info is None:
+            continue
+        if "single_zone" in info:
+            _size_single_zone(zone_sys[z], info, peak_flow[z])
             continue
         design = info["supply_max"]
         if design is None:
@@ -607,6 +623,54 @@ def size_zone_systems(batch: GeneralBatch, peak_flow: np.ndarray) -> GeneralBatc
     return replace(batch, zone_sys=zone_sys, zone_has_cooling=has_cooling, zone_sys_sized=True)
 
 
+def _size_single_zone(row: np.ndarray, info: dict[str, Any], peaks: np.ndarray) -> None:
+    """Size one single-zone system from the sizing pass peaks and fill its header."""
+    spec = info["single_zone"]["spec"]
+    heat = [float(v) for v in peaks[4:9]]
+    cool = [float(v) for v in peaks[9:14]]
+    design = {
+        "heat_load": heat[0] * info["sf_heat"],
+        "heat_t_zone": heat[1],
+        "heat_w_zone": heat[2],
+        "heat_t_out": heat[3],
+        "heat_w_out": heat[4],
+        "cool_load": cool[0] * info["sf_cool"],
+        "cool_t_zone": cool[1],
+        "cool_w_zone": cool[2],
+        "cool_t_out": cool[3],
+        "cool_w_out": cool[4],
+        "cool_flow": None,
+        "heat_flow": None,
+        "oa_flow": info["v_oa"],
+    }
+    if heat[0] <= 0.0 or cool[0] <= 0.0:
+        raise ValueError(f"System {spec['name']!r}: a design load is zero, cannot size it")
+    if info["supply_max"] is not None:
+        design["cool_flow"] = design["heat_flow"] = info["supply_max"]
+    sized = us_systems.size(spec, design, info["single_zone"]["elevation"])
+    row[0] = SYS_SINGLE_ZONE
+    row[1] = 1.0 if sized["economizer"] else 0.0
+    row[2] = sized["flow"]
+    row[8:24] = [
+        1.0 if sized["heat_pump"] else 0.0,
+        sized["mass"],
+        sized["fan_power"],
+        sized["t_sp_min"],
+        sized["cool_cap"],
+        sized["a0"],
+        sized["cool_cop"],
+        sized["heat_cap"],
+        sized["heat_cop"],
+        sized["hp_min_t"],
+        sized["backup_max_t"],
+        sized["backup_cap"],
+        sized["backup_eff"],
+        sized["gas_cap"],
+        sized["gas_eff"],
+        sized["defrost_fraction"],
+    ]
+
+
 def coil_outputs(
     batch: GeneralBatch,
     sys_out: np.ndarray | None,
@@ -631,6 +695,8 @@ def coil_outputs(
             "zone_coil_latent_kwh": np.zeros_like(zone_cooling_kwh),
             "zone_design_flow_m3_s": np.zeros_like(zone_heating_kwh),
             "zone_peak_flow_m3_s": None,
+            **{name: None for name in _HVAC_OUTPUTS},
+            "bldg_hvac_covered": np.zeros(batch.batch_size, dtype=bool),
         }
     out = np.asarray(sys_out).reshape(batch.n_zones_total, SYS_OUT_STRIDE)
     result: dict[str, np.ndarray | None] = {
@@ -644,6 +710,17 @@ def coil_outputs(
         np.add.at(bldg, batch.zone_bldg_idx, zone_hr)
         result[f"hourly_coil_{name}_j"] = bldg
         result[f"zone_coil_{name}_kwh"] = np.sum(zone_hr, axis=1) / 3.6e6
+    for k, name in enumerate(_HVAC_OUTPUTS, start=3):
+        start = SYS_OUT_HDR + k * 8760
+        bldg = np.zeros((batch.batch_size, 8760), dtype=np.float64)
+        np.add.at(bldg, batch.zone_bldg_idx, out[:, start : start + 8760].astype(np.float64))
+        result[name] = bldg
+    covered = np.zeros(batch.batch_size, dtype=bool)
+    covered[np.asarray(batch.zone_bldg_idx)] = True
+    for z, info in enumerate(batch.zone_sys_info):
+        if batch.zone_has_hvac[z] and (info is None or "single_zone" not in info):
+            covered[batch.zone_bldg_idx[z]] = False
+    result["bldg_hvac_covered"] = covered
     return result
 
 
@@ -1163,6 +1240,7 @@ def _compile_one_general_building(
         zd["vent_flow_hr"] = np.zeros(8760, dtype=np.float64)
         zd["design_people"] = 0.0
         zd["sys"] = None
+        zd["water_hr"] = None
         zd["lights_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["equip_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["gas_equip_w_hr"] = np.zeros(8760, dtype=np.float64)
@@ -1379,6 +1457,44 @@ def _compile_one_general_building(
             else:
                 zd["sys"]["no_cooling_coil"] = True
 
+    for obj in by_type.get("OPENUBEM:ZONEWATERUSE", []):
+        zkey = _field(obj, 0).casefold()
+        if zkey not in zone_key_to_local:
+            continue
+        zd = zones_data[zone_key_to_local[zkey]]
+
+        def water_sched(index: int, default: float) -> np.ndarray:
+            name = _field(obj, index)
+            if not name:
+                return np.full(8760, default, dtype=np.float64)
+            return _resolve_hourly_schedule(
+                name, const_scheds, compact_scheds, file_scheds, search_dirs, default
+            )
+
+        t_hot = water_sched(4, 60.0)
+        t_mixed = np.minimum(water_sched(3, 0.0), t_hot) if _field(obj, 3) else t_hot
+        mass_flow = _float_field(obj, 1, 0.0) * water_sched(2, 1.0) * WATER_DENSITY
+        heat_capacity_rate = water_sched(5, 0.0) * mass_flow * WATER_CP
+        latent_fraction = water_sched(6, 0.0)
+        if zd["water_hr"] is None:
+            zd["water_hr"] = np.zeros((8760, 4), dtype=np.float64)
+        zd["water_hr"] += np.stack(
+            [
+                heat_capacity_rate * t_mixed,
+                heat_capacity_rate,
+                latent_fraction,
+                latent_fraction * mass_flow,
+            ],
+            axis=1,
+        )
+    for obj in by_type.get("OPENUBEM:SINGLEZONESYSTEM", []):
+        zd = zones_data[zone_key_to_local[_field(obj, 0).casefold()]]
+        zd["sys"]["type"] = SYS_SINGLE_ZONE
+        zd["sys"]["single_zone"] = {
+            "spec": us_systems.parse_system([_field(obj, i) for i in range(1, len(obj.fields))]),
+            "elevation": _float_field(by_type["SITE:LOCATION"][0], 4),
+        }
+
     # Exterior shading (S3): gather Shading:Site:Detailed + Shading:Building:Detailed
     shdg_objs = by_type.get("SHADING:SITE:DETAILED", []) + by_type.get(
         "SHADING:BUILDING:DETAILED", []
@@ -1423,6 +1539,7 @@ def _compile_one_general_building(
                 periodic_days=frequency,
                 n_grid=SHADOW_SAMPLE_GRID,
                 device=shading_device,
+                party_walls=energyplus_glazing_data,
             )
             if horizon_shading:
                 dif_horizon = horiz
@@ -1829,6 +1946,14 @@ def pack_compiled_general_buildings(
         else np.zeros(0, dtype=np.float32)
     )
 
+    zone_water = None
+    water_rows = [zd["water_hr"] for item in compiled for zd in item["zones"]]
+    if any(row is not None for row in water_rows):
+        zone_water = np.zeros((z_total, 8760, 4), dtype=np.float32)
+        for z, row in enumerate(water_rows):
+            if row is not None:
+                zone_water[z] = row
+
     zone_sys = None
     zone_sys_info = [zd["sys"] for item in compiled for zd in item["zones"]]
     if any(info is not None for info in zone_sys_info):
@@ -1836,7 +1961,7 @@ def pack_compiled_general_buildings(
         for z, info in enumerate(zone_sys_info):
             if info is None:
                 continue
-            zone_sys[z, :SYS_HDR] = (
+            zone_sys[z, :8] = (
                 info["type"],
                 info["econ"],
                 0.0,
@@ -1850,6 +1975,7 @@ def pack_compiled_general_buildings(
             zone_sys[z, SYS_HDR + 8760 :] = info["fan_hr"]
 
     return GeneralBatch(
+        zone_water=zone_water,
         zone_sys=zone_sys,
         zone_sys_info=zone_sys_info if zone_sys is not None else None,
         batch_size=n_bldg,

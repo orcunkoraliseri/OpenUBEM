@@ -237,6 +237,87 @@ def _outdoor_air_fields(
     return [method, person, area, flow, ach], schedule, asks
 
 
+def _single_zone_pairs(
+    objects: list[ParsedIdfObject],
+) -> list[tuple[ParsedIdfObject, ParsedIdfObject]]:
+    """(zone template, system) pairs the engine simulates as single-zone systems.
+
+    Covered: a unitary or air-to-air heat pump system that serves only its control
+    zone, with the fan cycling with the load and a gas heating coil.
+    """
+    zones = [o for o in objects if o.obj_type == "HVACTEMPLATE:ZONE:UNITARY"]
+    served: dict[str, int] = {}
+    for zone in zones:
+        key = _field(zone, 1).casefold()
+        served[key] = served.get(key, 0) + 1
+    systems = {
+        _field(o, 0).casefold(): o
+        for o in objects
+        if o.obj_type
+        in ("HVACTEMPLATE:SYSTEM:UNITARY", "HVACTEMPLATE:SYSTEM:UNITARYHEATPUMP:AIRTOAIR")
+    }
+    constants = {
+        _field(o, 0).casefold(): _to_float(_field(o, 2), default=None)
+        for o in objects
+        if o.obj_type == "SCHEDULE:CONSTANT"
+    }
+    pairs = []
+    for zone in zones:
+        key = _field(zone, 1).casefold()
+        system = systems.get(key)
+        if system is None or served[key] != 1:
+            continue
+        if _field(system, 2).casefold() != _field(zone, 0).casefold():
+            continue
+        unitary = system.obj_type == "HVACTEMPLATE:SYSTEM:UNITARY"
+        fan_mode = _field(system, 4 if unitary else 6, "Cycling").casefold()
+        if fan_mode != "cycling" and constants.get(fan_mode) != 0.0:
+            continue
+        if unitary and _field(system, 15).casefold() != "gas":
+            continue
+        pairs.append((zone, system))
+    return pairs
+
+
+def _single_zone_blocks(objects: list[ParsedIdfObject]) -> list[str]:
+    """One ``OpenUBEM:SingleZoneSystem`` (zone, system object) per covered zone."""
+    return [
+        _format_idf_object(
+            "OpenUBEM:SingleZoneSystem", [_field(zone, 0), system.raw_type, *system.fields]
+        )
+        for zone, system in _single_zone_pairs(objects)
+    ]
+
+
+def _zone_water_blocks(objects: list[ParsedIdfObject]) -> list[str]:
+    """One ``OpenUBEM:ZoneWaterUse`` per ``WaterUse:Equipment`` that heats a zone.
+
+    Fields: zone, peak flow, flow, target, hot supply, sensible and latent schedules.
+    """
+    hot_of: dict[str, str] = {}
+    for conn in (o for o in objects if o.obj_type == "WATERUSE:CONNECTIONS"):
+        for name in conn.fields[10:]:
+            hot_of[name.strip().casefold()] = _field(conn, 5)
+    blocks = []
+    for use in (o for o in objects if o.obj_type == "WATERUSE:EQUIPMENT"):
+        if not _field(use, 7) or not (_field(use, 8) or _field(use, 9)):
+            continue
+        key = _field(use, 0).casefold()
+        hot = hot_of[key] if key in hot_of else _field(use, 5)
+        if not hot:
+            raise NotImplementedError(
+                f"WaterUse:Equipment {_field(use, 0)}: zone gain without a hot supply schedule"
+            )
+        blocks.append(
+            _format_idf_object(
+                "OpenUBEM:ZoneWaterUse",
+                [_field(use, 7), _field(use, 2, "0"), _field(use, 3), _field(use, 4), hot,
+                 _field(use, 8), _field(use, 9)],
+            )
+        )
+    return blocks
+
+
 def _zone_fresh_air_blocks(objects: list[ParsedIdfObject]) -> list[str]:
     """One ``OpenUBEM:ZoneOutdoorAir`` block per zone whose HVAC brings outdoor air.
 
@@ -254,6 +335,7 @@ def _zone_fresh_air_blocks(objects: list[ParsedIdfObject]) -> list[str]:
         elif obj.obj_type == "DESIGNSPECIFICATION:OUTDOORAIR":
             dsoa_by_name[_field(obj, 0).casefold()] = obj
 
+    single_zones = {_field(o, 0).casefold() for o, _ in _single_zone_pairs(objects)}
     rows: dict[str, list[tuple[list[str], bool]]] = {}
     for zone in objects:
         if not zone.obj_type.startswith("HVACTEMPLATE:ZONE:"):
@@ -351,7 +433,12 @@ def _zone_fresh_air_blocks(objects: list[ParsedIdfObject]) -> list[str]:
             sf_heat,
             sf_cool,
         ]
-        needed = asks or economizer.casefold() != "noeconomizer" or bool(availability)
+        needed = (
+            asks
+            or economizer.casefold() != "noeconomizer"
+            or bool(availability)
+            or name.casefold() in single_zones
+        )
         rows.setdefault(group.casefold(), []).append((fields, needed))
 
     return [
@@ -513,6 +600,8 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
     kept_blocks.extend(_zone_fresh_air_blocks(objects))
     kept_blocks.extend(_zone_skin_loss_blocks(objects))
     kept_blocks.extend(_zone_no_cooling_blocks(objects))
+    kept_blocks.extend(_single_zone_blocks(objects))
+    kept_blocks.extend(_zone_water_blocks(objects))
     if any(o.obj_type == "WINDOWMATERIAL:SIMPLEGLAZINGSYSTEM" for o in objects):
         kept_blocks.append(_format_idf_object("OpenUBEM:SolarMethod", ["EnergyPlus"]))
 

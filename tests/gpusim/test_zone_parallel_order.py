@@ -14,6 +14,7 @@ from __future__ import annotations
 import ctypes
 import dataclasses
 import hashlib
+import json
 import re
 import subprocess
 import sys
@@ -25,6 +26,7 @@ import pytest
 
 import scripts.gpusim.verify_m7c_s2b as m7c
 from openubem.gpusim.backends import general_cuda, general_host
+from openubem.gpusim import general_model, us_systems
 from openubem.gpusim.general_model import compile_general_batch
 from openubem.gpusim.weather import load_epw_weather
 
@@ -280,4 +282,96 @@ def test_zone_parallel_is_order_independent_and_matches_host(monkeypatch, case, 
             peak = max(float(np.abs(want[b]).max()), 1.0)
             assert np.abs(got[b] - want[b]).max() <= HOURLY_ATOL_OF_PEAK * peak, f"{bid} {key} hourly"
             np.testing.assert_allclose(got[b].sum(), want[b].sum(), rtol=ANNUAL_RTOL, err_msg=f"{bid} {key}")
+    np.testing.assert_allclose(res.zone_mean_air_temp_c, host.zone_mean_air_temp_c, rtol=0, atol=1.0e-3)
+
+
+SYSTEM_KEYS = ("hourly_fan_j", "hourly_cooling_elec_j", "hourly_heating_elec_j", "hourly_heating_gas_j")
+
+
+@pytest.fixture(scope="module")
+def system_case(case):
+    batch, weather, _, build_dir = case
+    meta = json.loads((Path(__file__).parent / "fixtures" / "us_systems_cases.json").read_text())
+    systems = [meta["way_1005410330"], meta["way_1004598203"]]
+    infos = []
+    zone_sys = np.zeros((batch.n_zones_total, general_model.SYS_STRIDE), dtype=np.float32)
+    for z in range(batch.n_zones_total):
+        if not batch.zone_has_hvac[z]:
+            infos.append(None)
+            continue
+        m = systems[int(batch.zone_bldg_idx[z]) % 2]
+        oa = 0.01
+        info = {
+            "type": general_model.SYS_SINGLE_ZONE, "v_oa": oa, "oa_hr": np.full(8760, oa),
+            "fan_hr": np.ones(8760), "supply_max": None, "sf_heat": 1.0, "sf_cool": 1.0,
+            "group": str(z),
+            "single_zone": {"spec": us_systems.parse_system(m["system"]), "elevation": m["elevation"]},
+        }
+        infos.append(info)
+        zone_sys[z, 0] = general_model.SYS_SINGLE_ZONE
+        zone_sys[z, 4:6] = (12.8, 50.0)
+        zone_sys[z, general_model.SYS_HDR : general_model.SYS_HDR + 8760] = info["oa_hr"]
+        zone_sys[z, general_model.SYS_HDR + 8760 :] = info["fan_hr"]
+    batch = dataclasses.replace(batch, zone_sys=zone_sys, zone_sys_info=infos, zone_sys_sized=False)
+    host = general_host.run_general_host(batch, [weather], record_zone_temp=True, max_workers=1)
+    assert all(getattr(host, key).sum() > 0 for key in ("hourly_fan_j", "hourly_cooling_elec_j"))
+    assert host.hourly_heating_elec_j.sum() > 0 and host.hourly_heating_gas_j.sum() > 0
+    return batch, weather, host, build_dir
+
+
+def test_single_zone_system_is_order_independent_and_matches_host(monkeypatch, system_case, compiler):
+    batch, _, host, _ = system_case
+    runs = {o: _run_emulated(monkeypatch, o, system_case, compiler) for o in (FORWARD, BACKWARD, SHUFFLED)}
+    keys = ("hourly_heating_j", "hourly_cooling_j", *SYSTEM_KEYS)
+    for order in (BACKWARD, SHUFFLED):
+        for key in (*keys, "zone_mean_air_temp_c", "zone_design_flow_m3_s"):
+            np.testing.assert_array_equal(
+                getattr(runs[order], key), getattr(runs[FORWARD], key), err_msg=f"order {order}: {key}"
+            )
+    res = runs[FORWARD]
+    np.testing.assert_allclose(res.zone_design_flow_m3_s, host.zone_design_flow_m3_s, rtol=1.0e-4)
+    for key in keys:
+        got, want = getattr(res, key), getattr(host, key)
+        for b, bid in enumerate(batch.building_ids):
+            peak = max(float(np.abs(want[b]).max()), 1.0)
+            worst = np.abs(got[b] - want[b]).max() / peak
+            total = float(want[b].sum())
+            print(f"card-vs-host {bid} {key} hourly {worst:.2e} annual {abs(got[b].sum() - total) / max(total, 1.0):.2e}")
+            assert worst <= 1.0e-3, f"{bid} {key} hourly"
+            np.testing.assert_allclose(got[b].sum(), total, rtol=1.0e-4, atol=3.6e4, err_msg=f"{bid} {key}")
+
+
+@pytest.fixture(scope="module")
+def water_case(case):
+    batch, weather, _, build_dir = case
+    water = np.zeros((batch.n_zones_total, 8760, 4), dtype=np.float32)
+    water[:, :, 1] = 20.0 + np.arange(batch.n_zones_total, dtype=np.float32)[:, None]
+    water[:, :, 0] = water[:, :, 1] * 60.0
+    water[:, :, 2] = 0.05
+    water[:, :, 3] = 0.001
+    batch = dataclasses.replace(batch, zone_water=water)
+    host = general_host.run_general_host(batch, [weather], record_zone_temp=True)
+    return batch, weather, host, build_dir
+
+
+def test_water_gain_is_order_independent_and_matches_host(monkeypatch, case, water_case, compiler):
+    batch, _, host, _ = water_case
+    runs = {o: _run_emulated(monkeypatch, o, water_case, compiler) for o in (FORWARD, BACKWARD, SHUFFLED)}
+    keys = ("hourly_heating_j", "hourly_cooling_j", "zone_mean_air_temp_c")
+    for order in (BACKWARD, SHUFFLED):
+        for key in keys:
+            np.testing.assert_array_equal(
+                getattr(runs[order], key), getattr(runs[FORWARD], key), err_msg=f"order {order}: {key}"
+            )
+    res = runs[FORWARD]
+    assert np.abs(host.zone_mean_air_temp_c - case[2].zone_mean_air_temp_c).max() > 0.1
+    for key in keys[:2]:
+        got, want = getattr(res, key), getattr(host, key)
+        for b, bid in enumerate(batch.building_ids):
+            peak = max(float(np.abs(want[b]).max()), 1.0)
+            worst = np.abs(got[b] - want[b]).max() / peak
+            total = float(want[b].sum())
+            print(f"water card-vs-host {bid} {key} hourly {worst:.2e} annual {abs(got[b].sum() - total) / max(total, 1.0):.2e}")
+            assert worst <= HOURLY_ATOL_OF_PEAK, f"{bid} {key} hourly"
+            np.testing.assert_allclose(got[b].sum(), total, rtol=ANNUAL_RTOL, err_msg=f"{bid} {key}")
     np.testing.assert_allclose(res.zone_mean_air_temp_c, host.zone_mean_air_temp_c, rtol=0, atol=1.0e-3)

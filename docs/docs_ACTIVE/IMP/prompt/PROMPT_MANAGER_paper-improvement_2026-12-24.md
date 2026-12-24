@@ -69,7 +69,7 @@ Leave for the Claude manager: T25c, T26c, T26d, T27, the U.S. part of T28, every
 
 - 2026-12-24, 19:45 UTC, Claude: **T23 C, T28 European part, T25b, T26a, T26b merged into the repo** after a new audit (plan section 8, last entry; 160 answer-key homes +0.24 %, 156 within 2 %). Actions 1, 2 and the merges of action 4 below are done. Running: wall fix in the model builder, and T25c.
 
-- 2026-12-24, 20:10 UTC, Claude: wall fix merged in `builder.py` (on by default; existing files not repaired yet). **FINDING 304, owner decision open:** core-to-perimeter walls are outdoor walls in 139 of 928 development files. Branch `gpu-runs` = small copy for the workstation, refresh after each merge. T25c running, copy `/private/tmp/claude-501/s/289949097096/scratchpad/t25c`.
+- 2026-12-24, 20:10 UTC, Claude: wall fix merged in `builder.py` (on by default; existing files not repaired yet). **FINDING 304, owner decided 2026-12-24: fix after a small energy test (worker running, copy `/private/tmp/claude-501/s/289949097096/scratchpad/inner`):** core-to-perimeter walls are outdoor walls in 139 of 928 development files. Branch `gpu-runs` = small copy for the workstation, refresh after each merge. T25c running, copy `/private/tmp/claude-501/s/289949097096/scratchpad/t25c`.
 
 ### Workers (Claude sessions)
 - At most 3 live. Fresh `sonnet` agents with `effort: low` (owner 2026-12-24, to save usage). Each prompt says "NO sub-agents", names its own private copy, the pass line and a 12-line answer limit. The manager runs on Opus 5.6 low; use higher effort only for the final held-out check (T27).

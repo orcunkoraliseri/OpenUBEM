@@ -866,3 +866,16 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Not done:** repair of the 8,823 existing U.S. files (after CP-10).
 - 🔴 **New fault, FINDING 304 `[OPEN]`:** in 139 of 928 development files (18.9 % of floor area) the walls between core and perimeter rooms are outdoor walls with sun and windows. Not repaired by this fix. Owner decision needed before the full U.S. run; T27 on the unchanged files is not affected.
 - **Branch `gpu-runs`:** small copy of the engine, start scripts and tests for the workstation (about 10 MB; no outputs, docs, data). Refresh it from this branch after each merge.
+
+#### T25c/T25d — single-zone systems in the engine, water-use room heat — audited and merged 2026-12-24
+- **Artifacts:** `us_single_zone.h`, `general_common.h`, `general_host.py`, `general_cuda.py`, `general_model.py`, `us_adapter.py`, `shading.py`, `us_gpusim_runner.py`, new tests `test_us_single_zone_kernel.py`, `test_us_zone_water.py`.
+- **200 development buildings, pooled, raw files (roof `NoSun`):** heating +1.6 %, cooling -6.3 % (fails), fans -1.9 %, total -0.6 %.
+- **Cause of the cooling gap (FINDING 305):** the key was made with outdoor roofs exposed at run time (`roof_driver.py`); the engine read raw files. Same 200 with exposed roofs: heating +0.4 %, cooling -2.8 %, fans +2.1 %, total -0.1 %, median building total error 0.6 %, 1 building above 5 % (`way_1215099171`, -5.2 %).
+- **Open:** midrise apartments heating +9.0 %, fans +5.0 % (n=60); quick-service restaurants cooling -6.5 % (n=9). Runner does not expose roofs by itself yet (T25e, running). Earlier U.S. comparisons on raw files (T25a to T25d) carry the same roof difference.
+- **Deviations:** the patch would have put back older `windows_*reference*` files; left out by the manager.
+- **Test status:** all `tests/gpusim` on the merged copy: 8 known failures only; `test_windows_setup.py` needs `cupy` and cannot run on the Mac. 160 European homes: `res.csv` and `zones.csv` byte-identical. No real card run.
+
+#### T26d — water heat pump, fan coil, PTAC, open loop — audited and merged 2026-12-24
+- **Artifacts:** `us_other_systems.py`, `test_us_other_systems.py`, 3 fixtures (0.5 MB). Not connected to the engine yet (after T26c).
+- **Result (worker's 5 EnergyPlus runs, development only):** all three types within the pass lines. Largest open term: water heat pump electric backup 0.54 against 0.34 kWh/m2 in New York.
+- **Notes:** the worker's Los Angeles reruns differ from the key by up to about 6 %; the roof difference of FINDING 305 is the likely cause, not checked. Tower fan energy not computed.

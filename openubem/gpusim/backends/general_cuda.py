@@ -251,7 +251,9 @@ __global__ void gen_warmup_day_kernel(
     float *wu_max_h_prev,
     int has_sys,
     const float *zone_sys,
-    float *zone_sys_out
+    float *zone_sys_out,
+    int has_water,
+    const float *zone_water
 ) {
     int b = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (b >= B || !wu_still[b]) return;
@@ -289,7 +291,7 @@ __global__ void gen_warmup_day_kernel(
             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
             hourly_heating_j, hourly_cooling_j, zone_annual_kwh, zone_annual_cool_kwh,
             zone_temp_rec, &max_t, &min_t, &max_h,
-            has_sys, zone_sys, zone_sys_out
+            has_sys, zone_sys, zone_sys_out, has_water, zone_water
         );
     }
 
@@ -439,7 +441,9 @@ __global__ void gen_run_chunk_kernel(
     float *zone_temp_rec,
     int has_sys,
     const float *zone_sys,
-    float *zone_sys_out
+    float *zone_sys_out,
+    int has_water,
+    const float *zone_water
 ) {
     int b = (int)(blockIdx.x * blockDim.x + threadIdx.x);
     if (b >= B) return;
@@ -473,7 +477,7 @@ __global__ void gen_run_chunk_kernel(
             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
             hourly_heating_j, hourly_cooling_j, zone_annual_kwh, zone_annual_cool_kwh,
             zone_temp_rec, &d1, &d2, &d3,
-            has_sys, zone_sys, zone_sys_out
+            has_sys, zone_sys, zone_sys_out, has_water, zone_water
         );
     }
 }
@@ -506,7 +510,7 @@ __global__ void gen_run_chunk_kernel(
         t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last, \
         zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec, \
         zone_step_a, zone_step_b, &zone_del_t, \
-        has_sys, zone_sys, zone_sys_out \
+        has_sys, zone_sys, zone_sys_out, has_water, zone_water \
     )
 
 __global__ void gen_zone_block_kernel(
@@ -652,7 +656,9 @@ __global__ void gen_zone_block_kernel(
     float *zone_step_b,
     int has_sys,
     const float *zone_sys,
-    float *zone_sys_out
+    float *zone_sys_out,
+    int has_water,
+    const float *zone_water
 ) {
     __shared__ int unconverged_at[256];
     int t = (int)threadIdx.x;
@@ -714,7 +720,7 @@ __global__ void gen_zone_block_kernel(
                             t_mat, xmat, dsxmat, w_zone, w_zone_avg, w_prev, dsw_prev, num_sys_last,
                             zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec,
                             zone_step_a, zone_step_b, &zone_del_t,
-                            has_sys, zone_sys, zone_sys_out
+                            has_sys, zone_sys, zone_sys_out, has_water, zone_water
                         );
                         if (zone_del_t > GEN_MAX_DEL_T) unconverged_at[slot] = tick;
                     }
@@ -779,6 +785,10 @@ def _compile_general_cuda_module():
     import cupy as cp
 
     header_src = _HEADER_PATH.read_text(encoding="utf-8")
+    header_src = header_src.replace(
+        '#include "us_single_zone.h"',
+        (_KERNEL_DIR / "us_single_zone.h").read_text(encoding="utf-8"),
+    )
     full_src = _CUDA_WRAPPER_SRC.replace('#include "general_common.h"', header_src)
     options = ("--use_fast_math",)
     mod = cp.RawModule(code=full_src, options=options)
@@ -814,7 +824,12 @@ class GeneralSimResult:
     zone_coil_cooling_kwh: np.ndarray | None = None   # [Z] float64, latent included
     zone_coil_latent_kwh: np.ndarray | None = None    # [Z] float64
     zone_design_flow_m3_s: np.ndarray | None = None   # [Z] float64
-    zone_peak_flow_m3_s: np.ndarray | None = None     # [Z, 2] float64 heating, cooling
+    zone_peak_flow_m3_s: np.ndarray | None = None     # [Z, SYS_OUT_HDR] sizing record
+    hourly_fan_j: np.ndarray | None = None            # [B, 8760] float64
+    hourly_cooling_elec_j: np.ndarray | None = None   # [B, 8760] float64
+    hourly_heating_elec_j: np.ndarray | None = None   # [B, 8760] float64
+    hourly_heating_gas_j: np.ndarray | None = None    # [B, 8760] float64
+    bldg_hvac_covered: np.ndarray | None = None       # [B] bool
 
 
 def _pack_site_weather_gpu(sites: list[WeatherSeries]):
@@ -1027,10 +1042,13 @@ def run_general_cuda(
     block = (block_size,)
 
     has_sys = batch.zone_sys is not None
+    has_water = batch.zone_water is not None
     g_sys = (
         np.int32(1 if has_sys else 0),
         cp.asarray(batch.zone_sys) if has_sys else cp.zeros(1, dtype=cp.float32),
         cp.zeros((z_tot, SYS_OUT_STRIDE), dtype=cp.float32) if has_sys else cp.zeros(1, dtype=cp.float32),
+        np.int32(1 if has_water else 0),
+        cp.asarray(batch.zone_water) if has_water else cp.zeros(1, dtype=cp.float32),
     )
 
     cp.cuda.Stream.null.synchronize()

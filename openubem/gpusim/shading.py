@@ -444,6 +444,38 @@ def _sky_grid() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return dome, np.cos(al), horizon
 
 
+def _covered_fraction(
+    patch: np.ndarray, normal: np.ndarray, shade_verts: Sequence[np.ndarray]
+) -> float:
+    """Fraction of a receiving patch covered by shading surfaces lying in its plane (5 cm)."""
+    n = np.asarray(normal, dtype=np.float64)
+    n = n / np.linalg.norm(n)
+    patch = np.asarray(patch, dtype=np.float64)
+    flat = [
+        np.asarray(v, dtype=np.float64)
+        for v in shade_verts
+        if np.all(np.abs((np.asarray(v, dtype=np.float64) - patch[0]) @ n) < 0.05)
+    ]
+    if not flat:
+        return 0.0
+    u = patch[1] - patch[0]
+    u = u / np.linalg.norm(u)
+    basis = np.stack([u, np.cross(n, u)])
+    points = (_sample_polygon_points(patch, n_grid=10) - patch[0]) @ basis.T
+    inside = np.zeros(len(points), dtype=bool)
+    for poly in flat:
+        ring = (poly - patch[0]) @ basis.T
+        hit = np.zeros(len(points), dtype=bool)
+        for a, b in zip(ring, np.roll(ring, -1, axis=0)):
+            if a[1] == b[1]:
+                continue
+            crosses = (a[1] > points[:, 1]) != (b[1] > points[:, 1])
+            x = a[0] + (points[:, 1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+            hit ^= crosses & (points[:, 0] < x)
+        inside |= hit
+    return float(inside.mean())
+
+
 def compute_building_shadows(
     receiver_verts: Sequence[np.ndarray],
     receiver_normals: np.ndarray,
@@ -456,6 +488,7 @@ def compute_building_shadows(
     periodic_days: int = 20,
     n_grid: int = 3,
     device: str = "auto",
+    party_walls: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sunlit fraction ``[8760, S]`` and sky dome and horizon ratios ``[S]``, as EnergyPlus defines them.
 
@@ -463,6 +496,8 @@ def compute_building_shadows(
     into the hemisphere their normal faces (InputOutput Reference, Shading:Zone:
     Detailed), so an upward roof casts no shadow. Ray origins sit 2 mm in front
     of the receiving surface, so a surface cannot shade itself or a coplanar one.
+    With ``party_walls`` the part of a surface that a shading surface lies flat on
+    is always in the shade, as EnergyPlus computes a wall shared with a neighbour.
     """
     n_surf = len(receiver_verts)
     sunlit = np.ones((8760, n_surf), dtype=np.float32)
@@ -493,6 +528,15 @@ def compute_building_shadows(
 
     own = np.asarray(owner)
     wgt = np.asarray(weight, dtype=np.float32)
+    open_share = np.ones(len(patches), dtype=np.float32)
+    if party_walls:
+        open_share = np.asarray(
+            [
+                1.0 - _covered_fraction(patch, receiver_normals[s], shade_verts)
+                for patch, s in zip(patches, owner)
+            ],
+            dtype=np.float32,
+        )
     normals = np.asarray(receiver_normals, dtype=np.float64)[own]
     casts_along = np.asarray(own_normals, dtype=np.float64).reshape(-1, 3)
     unique_normals, normal_of = np.unique(np.round(casts_along, 6), axis=0, return_inverse=True)
@@ -518,7 +562,8 @@ def compute_building_shadows(
             )
             targets, first = np.unique(own[lit], return_index=True)
             share = wgt[lit]
-            hidden = np.add.reduceat((1.0 - frac[: len(rows)]) * share, first, axis=1)
+            seen_share = frac[: len(rows)] * open_share[lit]
+            hidden = np.add.reduceat((1.0 - seen_share) * share, first, axis=1)
             out[np.ix_(rows, targets)] = np.clip(1.0 - hidden, 0.0, 1.0)
         return out
 

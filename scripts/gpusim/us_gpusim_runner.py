@@ -832,6 +832,12 @@ def _run_batch_sim(
     return res, lights_kwh_hr, equip_kwh_hr, gas_equip_kwh_hr
 
 
+def _hvac_covered(res: GeneralSimResult, b_idx: int) -> bool:
+    """True when every conditioned zone of the building has a simulated HVAC system."""
+    flags = getattr(res, "bldg_hvac_covered", None)
+    return bool(flags is not None and flags[b_idx])
+
+
 def _convert_building_hourly_and_annual(
     rec: BuildingRecord,
     b_idx: int,
@@ -842,31 +848,37 @@ def _convert_building_hourly_and_annual(
     cop_table: dict[str, dict[str, object]],
 ) -> tuple[dict[str, object], dict[str, np.ndarray]]:
     """Convert simulated thermal loads and gains to metered energy and GWP."""
-    entry = cop_table.get(rec.archetype_id, cop_table["OpenUBEMUnknown"])
-    cool_cop = float(entry.get("cooling_cop") or 3.0)
-    htg_type = str(entry.get("heating_coil_type") or "Gas")
-    raw_eff = entry.get("heating_efficiency")
-    htg_eff = float(raw_eff) if raw_eff is not None else 0.8
-
+    covered = _hvac_covered(res, b_idx)
     heat_th_hr = res.hourly_heating_j[b_idx] / 3.6e6
     cool_th_hr = (
         res.hourly_cooling_j[b_idx] / 3.6e6
         if res.hourly_cooling_j is not None
         else np.zeros(8760, dtype=np.float64)
     )
-    cool_elec_hr = cool_th_hr / max(cool_cop, 1.0e-6)
-    if htg_type == "Electric":
-        heat_elec_hr = heat_th_hr / max(htg_eff, 1.0e-6)
-        heat_gas_hr = np.zeros(8760, dtype=np.float64)
+    if covered:
+        fan_hr = res.hourly_fan_j[b_idx] / 3.6e6
+        cool_elec_hr = res.hourly_cooling_elec_j[b_idx] / 3.6e6
+        heat_elec_hr = res.hourly_heating_elec_j[b_idx] / 3.6e6
+        heat_gas_hr = res.hourly_heating_gas_j[b_idx] / 3.6e6
     else:
-        heat_elec_hr = np.zeros(8760, dtype=np.float64)
-        heat_gas_hr = heat_th_hr / max(htg_eff, 1.0e-6)
+        entry = cop_table.get(rec.archetype_id, cop_table["OpenUBEMUnknown"])
+        cool_cop = float(entry.get("cooling_cop") or 3.0)
+        raw_eff = entry.get("heating_efficiency")
+        htg_eff = float(raw_eff) if raw_eff is not None else 0.8
+        fan_hr = np.zeros(8760, dtype=np.float64)
+        cool_elec_hr = cool_th_hr / max(cool_cop, 1.0e-6)
+        if str(entry.get("heating_coil_type") or "Gas") == "Electric":
+            heat_elec_hr = heat_th_hr / max(htg_eff, 1.0e-6)
+            heat_gas_hr = np.zeros(8760, dtype=np.float64)
+        else:
+            heat_elec_hr = np.zeros(8760, dtype=np.float64)
+            heat_gas_hr = heat_th_hr / max(htg_eff, 1.0e-6)
 
     lights_hr = lights_kwh_hr[b_idx]
     equip_hr = equip_kwh_hr[b_idx]
     gas_eq_hr = gas_equip_kwh_hr[b_idx]
 
-    elec_hr = lights_hr + equip_hr + cool_elec_hr + heat_elec_hr
+    elec_hr = lights_hr + equip_hr + fan_hr + cool_elec_hr + heat_elec_hr
     gas_hr = gas_eq_hr + heat_gas_hr
 
     area = max(rec.floor_area_m2, 1.0e-6)
@@ -886,7 +898,7 @@ def _convert_building_hourly_and_annual(
             "heating_eui_kwh_m2": heat_gas_kwh / area,
             "cooling_eui_kwh_m2": cool_elec_kwh / area,
             "lighting_eui_kwh_m2": lights_kwh / area,
-            "equipment_eui_kwh_m2": (equip_kwh + heat_elec_kwh) / area,
+            "equipment_eui_kwh_m2": (equip_kwh + heat_elec_kwh + float(np.sum(fan_hr))) / area,
             "cooking_eui_kwh_m2": gas_eq_kwh / area,
         },
         state,
@@ -907,6 +919,8 @@ def _convert_building_hourly_and_annual(
         "cooling_thermal_kwh": float(np.sum(cool_th_hr)),
         "heating_metered_kwh": heat_gas_kwh + heat_elec_kwh,
         "cooling_metered_kwh": cool_elec_kwh,
+        "fan_kwh": float(np.sum(fan_hr)),
+        "hvac_status": "covered" if covered else "not_covered_fixed_table",
         "lighting_kwh": lights_kwh,
         "equipment_kwh": equip_kwh,
         "gas_equipment_kwh": gas_eq_kwh,
@@ -982,6 +996,7 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
     bldg_rows: list[dict[str, object]] = []
     city_hourly: dict[str, dict[str, np.ndarray]] = {}
     city_counts: dict[str, int] = {}
+    city_out: dict[str, int] = {}
     city_sources: dict[str, set[str]] = {}
 
     batch_size = max(1, int(args.batch_size))
@@ -1036,6 +1051,7 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
                 )
                 bldg_rows.append(srow)
                 city_counts[rec.city] = city_counts.get(rec.city, 0) + 1
+                city_out[rec.city] = city_out.get(rec.city, 0) + int(srow["hvac_status"] != "covered")
                 city_sources.setdefault(rec.city, set()).add(rec.idf_source)
                 if rec.city not in city_hourly:
                     city_hourly[rec.city] = {
@@ -1079,6 +1095,7 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
                         "annual_peak_hour": peak_hr,
                         "annual_peak_total_kwh": peak_val,
                         "population": pop,
+                        "not_covered_buildings": city_out[city],
                         "idf_source": _source_label(city_sources[city]),
                         "backend": backend,
                         "engine": ENGINE_STAMP,
@@ -1441,6 +1458,9 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
     def _agg_scope(
         df: pd.DataFrame, base_sub: pd.DataFrame, scope: str, cell_name: str
     ) -> dict[str, object]:
+        out_rows = df["hvac_status"] != "covered"
+        n_out = int(out_rows.sum())
+        area_out = float(df.loc[out_rows, "floor_area_m2"].sum())
         area = float(df["floor_area_m2"].sum())
         kwh = float(df["total_kwh"].sum())
         eui = kwh / area if area > 0 else 0.0
@@ -1454,6 +1474,8 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
             "scope": scope,
             "scenario_cell": cell_name,
             "population": len(df),
+            "not_covered_buildings": n_out,
+            "not_covered_floor_area_m2": area_out,
             "buildings_changed": int(df["changed"].sum()),
             "pooled_eui_kwh_m2": eui,
             "carbon_t": carb_t,
@@ -1576,21 +1598,15 @@ def _case_row_from_sim(
 ) -> dict[str, object]:
     """Build one ``check-physics`` output row with the key's end-use names."""
     area = max(float(floor_area_m2), 1.0e-6)
-    entry = cop_table.get(archetype, cop_table["OpenUBEMUnknown"])
-    cool_cop = float(entry.get("cooling_cop") or 3.0)
-    raw_eff = entry.get("heating_efficiency")
-    htg_eff = float(raw_eff) if raw_eff is not None else 0.8
-
-    heat_th_kwh = float(np.sum(res.hourly_heating_j[b_idx]) / 3.6e6)
-    cool_th_kwh = (
-        float(np.sum(res.hourly_cooling_j[b_idx]) / 3.6e6)
-        if res.hourly_cooling_j is not None
-        else 0.0
-    )
-    heating_eui = (heat_th_kwh / max(htg_eff, 1.0e-6)) / area
-    cooling_eui = (cool_th_kwh / max(cool_cop, 1.0e-6)) / area
-    fans_eui = 0.0
-    pumps_eui = 0.0
+    covered = _hvac_covered(res, b_idx)
+    if covered:
+        heating_j = res.hourly_heating_elec_j[b_idx] + res.hourly_heating_gas_j[b_idx]
+        heating_eui = float(np.sum(heating_j)) / 3.6e6 / area
+        cooling_eui = float(np.sum(res.hourly_cooling_elec_j[b_idx])) / 3.6e6 / area
+        fans_eui = float(np.sum(res.hourly_fan_j[b_idx])) / 3.6e6 / area
+        pumps_eui = 0.0
+    else:
+        heating_eui = cooling_eui = fans_eui = pumps_eui = float("nan")
 
     z_temps = _zone_hourly_temps(res, z_start, z_end, sim_sph)
     other = compute_other_energy(raw_idf_text, weather_hr, zone_temps_c=z_temps)
@@ -1618,6 +1634,7 @@ def _case_row_from_sim(
         "stem": stem,
         "archetype": archetype,
         "system_type": system_type,
+        "hvac_covered": covered,
         "city": city,
         "floor_area_m2": floor_area_m2,
         "total_eui_kwh_m2": total_eui,
@@ -1856,6 +1873,7 @@ def run_check_physics(args: argparse.Namespace) -> None:
         "stem",
         "archetype",
         "system_type",
+        "hvac_covered",
         "city",
         "floor_area_m2",
         *KEY_EUI_COLUMNS,
