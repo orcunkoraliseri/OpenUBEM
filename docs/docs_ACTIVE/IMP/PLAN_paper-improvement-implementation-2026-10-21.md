@@ -858,3 +858,11 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Partial, carried on:** T25b (10-minute heat-pump gas, fan correlation, 1-hour sizing window) to T25c; T26a (`way_241862139` boiler and hot-water pump over 2 %, test limit 3 % for that building; `relation_3263310` supply temperature; 4 buildings without 10-minute check) to T26c. These modules are not connected to the engine yet.
 - **Not in git:** `tests/gpusim/fixtures/us_vav_samples.npz` (ignored by the `*.npz` rule). `test_us_vav.py` needs it; it is on the Mac and in the lasting copy.
 - **Wall test (FINDING 303):** 60 development buildings, baseline, 45 zones or fewer: total +3.23 %, cooling +10.30 %, fans +16.76 %, heating −1.09 %. Owner decision 2026-12-24: turn the walls outward before the full U.S. run.
+
+#### U.S. outdoor wall fix in the model builder (FINDING 303) — completed 2026-12-24
+
+- **Artifacts:** `openubem/idf/builder.py`, `tests/test_us_wall_orientation.py`. Switch `OPENUBEM_WALL_ORIENTATION_FIX`, on by default; off gives the old files byte for byte (builder's check, 5 cases).
+- **Test status:** in the repo, 10 passed (new) and 8 passed (European orientation). Worker's run of the 20 other builder test files: 308 passed, 74 skipped, 3 failed; the same 3 fail with the switch off (`test_fresh_run_matches_golden_per_archetype_per_end_use`, `test_results_dir_resolves_correctly`, `test_dsm_equals_height_inside_footprint_and_dem_outside`). `ENERGYPLUS_PATH` must point to 23.1.
+- **Not done:** repair of the 8,823 existing U.S. files (after CP-10).
+- 🔴 **New fault, FINDING 304 `[OPEN]`:** in 139 of 928 development files (18.9 % of floor area) the walls between core and perimeter rooms are outdoor walls with sun and windows. Not repaired by this fix. Owner decision needed before the full U.S. run; T27 on the unchanged files is not affected.
+- **Branch `gpu-runs`:** small copy of the engine, start scripts and tests for the workstation (about 10 MB; no outputs, docs, data). Refresh it from this branch after each merge.

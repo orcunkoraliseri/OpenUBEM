@@ -69,6 +69,8 @@ Leave for the Claude manager: T25c, T26c, T26d, T27, the U.S. part of T28, every
 
 - 2026-12-24, 19:45 UTC, Claude: **T23 C, T28 European part, T25b, T26a, T26b merged into the repo** after a new audit (plan section 8, last entry; 160 answer-key homes +0.24 %, 156 within 2 %). Actions 1, 2 and the merges of action 4 below are done. Running: wall fix in the model builder, and T25c.
 
+- 2026-12-24, 20:10 UTC, Claude: wall fix merged in `builder.py` (on by default; existing files not repaired yet). **FINDING 304, owner decision open:** core-to-perimeter walls are outdoor walls in 139 of 928 development files. Branch `gpu-runs` = small copy for the workstation, refresh after each merge. T25c running, copy `/private/tmp/claude-501/s/289949097096/scratchpad/t25c`.
+
 ### Workers (Claude sessions)
 - At most 3 live. Fresh `sonnet` agents with `effort: low` (owner 2026-12-24, to save usage). Each prompt says "NO sub-agents", names its own private copy, the pass line and a 12-line answer limit. The manager runs on Opus 5.6 low; use higher effort only for the final held-out check (T27).
 - Workers never write in this repo. Each works in a scratch copy and delivers `<task>.patch` and `<task>_log.md`. The manager audits, applies the patch here, reruns the tests, then writes the plan log.
@@ -128,7 +130,7 @@ Leave for the Claude manager: T25c, T26c, T26d, T27, the U.S. part of T28, every
 ### Rules that still hold
 - **Do not start any fast U.S. run until CP-10 passes (owner decision 2026-12-24, plan Part G).** The fast tool drops fresh air in every building and treats small-office heat pumps as gas (FINDING 301, plan §8 T20–T21). T21 was therefore not run.
 - **The 2026-11-29 fast hourly pilot** (`openubem/outputs/comparisons/gpusim_us_pilot/`, 1,367 buildings) read outdated building files. Do not cite it.
-- Next free number: FINDING 304. Read next: plan §6 Part G, §7 CP-9 and CP-10, and the newest §8 entries (T22 to T25a) only.
+- Next free number: FINDING 305. Read next: plan §6 Part G, §7 CP-9 and CP-10, and the newest §8 entries (T22 to T25a) only.
 
 ## Where each task stands
 
