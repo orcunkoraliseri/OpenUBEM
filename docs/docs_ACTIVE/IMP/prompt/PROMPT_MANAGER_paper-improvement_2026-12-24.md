@@ -78,6 +78,8 @@ The other files in that folder belong to finished tasks. Do not run them.
 - `ep_vav/` hourly EnergyPlus runs of two large buildings; `ep_src/` EnergyPlus 23.1 source files; `doc/` Engineering Reference.
 - `$W/patches/`, `$W/logs/`: work of all earlier builders. `$W/card/`: results from the real card.
 
+> Everything below this line is background from before the second Gemini shift. Where it differs from START HERE, START HERE is right. `$S` was a temporary folder; use `$K` and `$W` instead. The U.S. wall findings (303, 304) are fixed in the model builder; the existing files are repaired after CP-10.
+
 ### Findings that matter
 - **European heating gap explained and confirmed by EnergyPlus (32 of 32 cases, 8 homes):** the engine ignores rain and does not let a building shade itself. Today −2.0 to −12.4 % heating; with both added +0.3 to −3.0 %. On 160 homes: −3.96 % now, −0.87 % with both (137 within 2 %). `$S/t23c_on_t25a.patch` is built and audited PASS on Mac (160 homes pooled −3.96 % -> +0.24 %, 156/160 within 2 %, all 8 cities pass).
 - 🔴 **U.S. outdoor walls face inward (FINDING 303, `[OPEN]`):** in 8 of 8 reference files, 40 of 40 sampled published files, and 3,245 of 3,487 walls in 60 dev buildings (<=45 zones, baseline only), turning them outward changes total +3.23 % (+5.53 kWh/m2), cooling +10.30 %, fans +16.76 %, heating −1.09 % (`$S/wind/wall_result.md`). Same family as FINDING 284/285 (Europe, already fixed). **Owner decision (2026-12-24): FIX U.S. outdoor walls outward before the full U.S. run** (keep unchanged `idfs.tar.zst` for T27/CP-10 vs `us_key.csv`, enable fix in `builder.py`, and build a separate repaired outward-wall archive for the 65,112-case run).
