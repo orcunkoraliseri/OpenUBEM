@@ -1025,3 +1025,11 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Not in the branch:** `tests/gpusim/fixtures/us_vav_samples.npz` (ignored by `*.npz`), so `test_us_vav.py` cannot read it there. No run script uses it.
 - **Data stays off GitHub:** `openubem_transfer.zip` (344 MB) goes from the Mac to the workstation by OneDrive or USB.
 - **Not tested:** the script on Windows.
+
+#### T28f — Laptop test and one combined zip — completed 2026-12-25 (owner request)
+- **Artifacts (outside the repo):** `~/Desktop/OU.zip` (7 MB) = `OpenUBEM/` (`get_openubem.py`, `FIX_PROMPT.md`) + `OpenUBEM_laptop_test/` (`test_laptop.py`, `TEST_PROMPT.md`, `data/`). Sources in `~/openubem_windows_transfer_2026-12-25/`. It replaces `OpenUBEM_download.zip` and `OpenUBEM_laptop_test.zip`.
+- **Owner flow:** extract to `C:\OU`, run `py test_laptop.py` (downloads the program if missing), send `test_log.txt`. After a pass, copy only `C:\OU\OpenUBEM` to the workstation as `C:\OpenUBEM`; add `openubem_transfer.zip` (344 MB) from the Mac by OneDrive or USB. Then the 40-building sample, then the full run.
+- **What the test does:** installs Python 3.11 and the packages without the card files into its own `work` folder (about 0.8 GB), loads the Rust wheel, runs 3 buildings (24 cases: `way_280618582`, `way_1014148332`, `way_382027249`) on the processor, compares with the Mac within 1 %. `--card` also runs `run_us_windows.ps1 -SampleSize 3 -SampleOnly` (needs an NVIDIA card and 12 GB free).
+- **No compiler needed on Windows:** the processor library was cross-built with Zig 0.17.1 and is copied to `%USERPROFILE%\.cache\openubem\gpusim_host` as `libgeneral_host_3ce217ed4fe7738d.so`. The name is a hash of the kernel source: rebuild the library whenever the kernel in `gpu-runs` changes.
+- **Test status (Mac):** from a fresh extract of `OU.zip`, download and simulation pass, 24 of 24 cases, worst difference 0.000 %. The installation step was replaced by the Mac's own `.venv` (see the error reference: `pyproj`). Windows packages: all install for win_amd64 in a dry folder on the Mac.
+- **Not tested:** anything on Windows, including the wheel, the library and `--card`.
