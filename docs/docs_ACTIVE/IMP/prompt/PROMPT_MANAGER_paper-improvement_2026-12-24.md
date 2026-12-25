@@ -97,7 +97,7 @@ The other files in that folder belong to finished tasks. Do not run them.
 ### Next actions, in order
 1. Done 2026-12-25: merged code and docs committed and pushed.
 2. Owner decided 2026-12-25 (plan, end of section 8): join tiny rooms: DONE (T28d); lighting measure on all offices; supermarket heating: DONE (T26h, FINDING 308, both supermarkets pass, card checked on Colab T4). If T28d passes: commit, push and start step 3 without asking.
-3. Repair all 8,811 U.S. files (8,823 also counted weather files and folders) with `scripts/gpusim/repair_us_idfs.py` into a **new** archive (original `idfs.tar.zst` untouched), check every `status=error` file (known: `way_381805699`), refresh branch `gpu-runs`.
+3. DONE 2026-12-25 (8,808 repaired, 3 refused; plan, end of section 8; transfer folder `~/openubem_windows_transfer_2026-12-25`). Was: repair all 8,811 U.S. files (8,823 also counted weather files and folders) with `scripts/gpusim/repair_us_idfs.py` into a **new** archive (original `idfs.tar.zst` untouched), check every `status=error` file (known: `way_381805699`), refresh branch `gpu-runs`.
 4. No Concordia VPN and no Speed (owner). Prepare one complete Windows package; the owner moves it to the University of Bath workstation. There: 5 to 10 minute smoke test of the PowerShell scripts and the card, with `run_chunk_days=365` compared to the processor. Mac estimate for all 65,112 U.S. cases: 47.0 CPU-hours. Then the full U.S. run and the 5,887 European homes.
 5. Optional: look at small hotel (PTAC) heating, on development buildings only.
 

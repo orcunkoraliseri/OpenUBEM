@@ -24,7 +24,12 @@ function Get-FullPath([string]$Path) {
 
 $Repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 if ($IdfRoot) { $IdfRoot = Get-FullPath $IdfRoot } else { $IdfRoot = Join-Path $Repo 'us_idfs' }
-if ($Cases) { $Cases = Get-FullPath $Cases } else { $Cases = Join-Path $Repo 'openubem\outputs\comparisons\paper_scenario_case_list_2026-10-21.csv' }
+if ($Cases) {
+    $Cases = Get-FullPath $Cases
+} else {
+    $Cases = Join-Path $IdfRoot 'cases.csv'
+    if (-not (Test-Path -LiteralPath $Cases)) { $Cases = Join-Path $Repo 'openubem\outputs\comparisons\paper_scenario_case_list_2026-10-21.csv' }
+}
 if ($OutDir) { $OutDir = Get-FullPath $OutDir } else { $OutDir = Join-Path $Repo 'us_results' }
 if ($WeatherDir) { $WeatherDir = Get-FullPath $WeatherDir }
 if ($Part -notmatch '^\d+/\d+$') { Stop-Run '-Part must look like 2/4.' }
@@ -74,6 +79,18 @@ if ($LASTEXITCODE -ne 0) {
     Stop-Run 'installation failed. Read the lines above: usually no internet, a blocking proxy, or a full disk.'
 }
 $Python = Join-Path $Venv 'Scripts\python.exe'
+$Wheel = Get-ChildItem -LiteralPath (Join-Path $Repo 'wheels') -Filter 'openubem_rust-*.whl' -ErrorAction SilentlyContinue |
+    Sort-Object Name | Select-Object -Last 1
+if ($Wheel) {
+    $global:LASTEXITCODE = 1
+    & $Uv pip install --no-deps --python $Python $Wheel.FullName
+    if ($LASTEXITCODE -ne 0) { Stop-Run "the faster shading module could not be installed from $($Wheel.FullName). Copy the file again." }
+    $global:LASTEXITCODE = 1
+    & $Python -c "import _openubem_rust"
+    if ($LASTEXITCODE -ne 0) { Stop-Run "the faster shading module was installed but does not load. Read the lines above." }
+} else {
+    Write-Host 'WARNING: no file wheels\openubem_rust-*.whl. Shading will be much slower. Continuing.' -ForegroundColor Yellow
+}
 $Runner = Join-Path $Repo 'scripts\gpusim\us_gpusim_runner.py'
 
 Write-Host ''
@@ -122,6 +139,17 @@ $SampleOut = Join-Path $OutDir "sample${SampleSize}_part_$PartName"
 Invoke-Cases $SampleOut @('--sample', "$SampleSize")
 if ($script:RunCode -ne 0) { Stop-Run "the sample did not finish. Inspect $SampleOut\not_ok.csv." }
 Test-ResultsCsv $SampleOut $false
+$Reference = Join-Path $IdfRoot 'sample40_reference.csv'
+if ($SampleSize -eq 40 -and (Test-Path -LiteralPath $Reference)) {
+    Write-Host ''
+    Write-Host 'Sample compared with the same buildings computed on the Mac:'
+    $Check = Join-Path $Repo 'scripts\gpusim\check_windows.py'
+    $global:LASTEXITCODE = 1
+    & $Python $Check --compare-us (Join-Path $SampleOut 'results.csv') $Reference
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host 'WARNING: the card and the Mac do not fully agree. Ask before the full run.' -ForegroundColor Yellow
+    }
+}
 if ($SampleOnly) {
     Write-Host ''
     Write-Host "Sample only: done. Results are in $SampleOut"

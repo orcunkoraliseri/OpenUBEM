@@ -385,6 +385,16 @@ This block replaces the short T25, T26 and T27 texts of the same day. Workers fo
 - **What:** a check command that prints graphics card, memory, Rust and CUDA state and runs one small case; one start command per run; batches grouped by building size, very large buildings in their own batches (T21 showed the largest one holds up the rest). Measure the run time on the real workstation with a sample before giving any ETA. Compare GPU and processor results on 200 buildings and explain any difference above 1 % (T21: 10 of 200).
 - **Windows scope (owner, 2026-12-24):** only the NVIDIA workstation must run the engine. The laptop (Intel graphics) only carries the files; no Windows processor path is built (`openubem/gpusim/backends/general_host.py:529-568` stays Mac/Linux). On the workstation run the card-only tests, T24b's order test and the small European sample; the 200-building comparison above uses card results from the workstation against processor results from the Mac.
 
+#### T28e — Windows start scripts for the owner's flow (owner request 2026-12-25)
+**Flow.** The owner downloads the small branch `gpu-runs` on the Windows laptop, adds the transfer folder (repaired U.S. files, European homes, Rust wheel), then moves both to the University of Bath workstation, which has the NVIDIA card.
+
+**What.**
+1. `run_us_windows.ps1` and `run_eu_windows.ps1`: `uv sync` removes packages that are not in the lock file, so after it install the wheel `wheels\openubem_rust-*.whl` with `uv pip install --no-deps` into the same environment, then test `import _openubem_rust`. Wheel present but install or import fails: stop with a plain message. Wheel absent: plain warning that shading will be much slower, continue.
+2. `run_us_windows.ps1`: default case list is `us_idfs\cases.csv` when it exists, else the present default. Weather is found under `us_idfs` without an option.
+3. `run_us_windows.ps1`: after the 40-building sample, compare its `results.csv` with `us_idfs\sample40_reference.csv` (processor results from the Mac) when the file exists: per building and case, total within 1 %; print the worst case and a warning in plain words like the European script. A small compare command in `check_windows.py`, tested in Python.
+
+**How to test.** Tests in `tests/gpusim/test_windows_package.py` and `test_windows_setup.py` extended for each point; European compare unchanged; a sample run on the Mac (processor) compared with itself passes and with one changed row fails.
+
 #### T26h — Cold from refrigerated cases reaches the room (owner decision 2026-12-25)
 
 **What.** The engine computes the electricity of refrigerated cases after the run, from the room temperatures (`openubem/gpusim/us_other_energy.py`, `_compute_refrigeration_rack_kwh`), but the cases never cool or dry the room. Add the sensible and latent case credits to the room heat and moisture balance, at every time step, as EnergyPlus 23.1 `RefrigeratedCase.cc` does.
@@ -996,3 +1006,14 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **EnergyPlus 23.1 on the Mac, 31 runs:** `way_472961090` ends with a fatal error with the option off and completes with it on. All 15 files complete with the option on. Engine total against EnergyPlus: -2.22 % to +1.26 %, limit 5 %. PASS. Files `$W/out/t28d_ep`.
 - **Test status:** 15 passed (manager rerun).
 - **Limits:** 5 files have floor/ceiling pairs that point one way only; this was so before the join and is not fixed.
+
+#### T28 — Repair of all U.S. files — completed 2026-12-25
+- **Artifacts:** `$W/full_repaired_2026-12-25` (`--join-tiny-rooms`), transfer folder `~/openubem_windows_transfer_2026-12-25`. The original archive is unchanged (SHA-256 checked).
+- **Result:** 8,811 files, 8,808 repaired, 3 refused (`way_381805699`, `way_241836866`, `way_423024468`: 3, 1 and 1 outside walls still face inward). 393 tiny rooms joined in 70 files (505.7 m2), 0 left. The 927 development files are identical to the audited ones.
+- **Population of the full run:** 65,088 of 65,112 cases (8,136 of 8,139 buildings). The 24 missing cases are in `us_idfs/left_out.csv`.
+
+#### T28e — Windows start scripts for the owner's flow — completed 2026-12-25
+- **Artifacts:** `run_us_windows.ps1`, `run_eu_windows.ps1`, `check_windows.py --compare-us`, tests. Patch `$W/patches/t28e.patch`, log `$W/logs/t28e_log.md`. Windows Rust wheel cross-built on the Mac from `crates/` (abi3, win_amd64, imports only system DLLs).
+- **Test status:** `test_windows_package.py` 27 passed (manager rerun); both scripts parse in PowerShell 7.7.1. `test_windows_setup.py` needs a card.
+- **Not tested:** nothing has run on Windows yet, and the wheel has not been loaded. The 40-building sample on the workstation is the first real test.
+- **Open:** the U.S. `run` command uses `run_chunk_days=1` on the card; compare the speed with 365 on the workstation.

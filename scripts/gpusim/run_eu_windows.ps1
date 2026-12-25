@@ -86,6 +86,18 @@ if ($LASTEXITCODE -ne 0) {
     Stop-Run 'installation failed. Read the lines above: usually no internet, a blocking proxy, or a full disk.'
 }
 $Python = Join-Path $Venv 'Scripts\python.exe'
+$Wheel = Get-ChildItem -LiteralPath (Join-Path $Repo 'wheels') -Filter 'openubem_rust-*.whl' -ErrorAction SilentlyContinue |
+    Sort-Object Name | Select-Object -Last 1
+if ($Wheel) {
+    $global:LASTEXITCODE = 1
+    & $Uv pip install --no-deps --python $Python $Wheel.FullName
+    if ($LASTEXITCODE -ne 0) { Stop-Run "the faster shading module could not be installed from $($Wheel.FullName). Copy the file again." }
+    $global:LASTEXITCODE = 1
+    & $Python -c "import _openubem_rust"
+    if ($LASTEXITCODE -ne 0) { Stop-Run "the faster shading module was installed but does not load. Read the lines above." }
+} else {
+    Write-Host 'WARNING: no file wheels\openubem_rust-*.whl. Shading will be much slower. Continuing.' -ForegroundColor Yellow
+}
 $Runner = Join-Path $Repo 'scripts\gpusim\eu_gpusim_runner.py'
 $Check = Join-Path $Repo 'scripts\gpusim\check_windows.py'
 $Reference = Join-Path $Repo 'scripts\gpusim\windows_sample160_reference.csv'
