@@ -381,3 +381,68 @@ def test_start_files_are_plain_ascii():
     assert bat.isascii() and b"-ExecutionPolicy Bypass" in bat
     stripped = bat.replace(b"\r\n", b"")
     assert b"\n" not in stripped and b"\r" not in stripped
+
+
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts" / "gpusim"
+
+
+@pytest.mark.parametrize("name", ["run_us_windows.ps1", "run_eu_windows.ps1"])
+def test_wheel_is_installed_after_every_sync(name):
+    text = (SCRIPTS / name).read_text(encoding="ascii")
+    order = [
+        text.index("& $Uv sync --frozen"),
+        text.index("-Filter 'openubem_rust-*.whl'"),
+        text.index("& $Uv pip install --no-deps --python $Python $Wheel.FullName"),
+        text.index('& $Python -c "import _openubem_rust"'),
+        text.index("Shading will be much slower. Continuing."),
+        text.index("Step 2 of 4"),
+    ]
+    assert order == sorted(order)
+
+
+def test_us_start_file_uses_the_transfer_folder():
+    text = (SCRIPTS / "run_us_windows.ps1").read_text(encoding="ascii")
+    default = text.index("$Cases = Join-Path $IdfRoot 'cases.csv'")
+    assert default < text.index("paper_scenario_case_list_2026-10-21.csv")
+    assert "Join-Path $IdfRoot 'sample40_reference.csv'" in text
+    assert "--compare-us (Join-Path $SampleOut 'results.csv') $Reference" in text
+    assert text.index("--compare-us") < text.index("if ($SampleOnly)")
+
+
+def _us_results(path: Path, rows: list[tuple[str, str, str, str]]) -> Path:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(["geo_cell", "stem", "cell", "status", "total_eui_kwh_m2"])
+        writer.writerows([["g", *row] for row in rows])
+    return path
+
+
+def test_us_compare_verdicts(tmp_path, capsys):
+    rows = [
+        ("a", "baseline", "ok", "100.0"),
+        ("a", "led", "ok", "90.0"),
+        ("b", "baseline", "ok", "50.0"),
+        ("c", "baseline", "uncovered", ""),
+    ]
+    ref = _us_results(tmp_path / "ref.csv", rows)
+
+    def verdict(changed):
+        res = _us_results(tmp_path / "res.csv", changed)
+        code = check.main(["--compare-us", str(res), str(ref)])
+        return code, capsys.readouterr().out
+
+    code, out = verdict(rows)
+    assert code == 0 and "Verdict: good" in out
+    code, out = verdict([rows[0], ("a", "led", "ok", "91.8"), *rows[2:]])
+    assert code == 1 and "Worst case: a, led: total energy +2.000 %" in out
+    assert "look before using" in out
+    assert verdict([rows[0], ("a", "led", "ok", "90.8"), *rows[2:]])[0] == 0
+    assert verdict([*rows[:2], rows[3]])[0] == 0
+    assert verdict([rows[0], *rows[2:]])[0] == 1
+    assert verdict([rows[0], ("a", "led", "failed", ""), *rows[2:]])[0] == 1
+    assert verdict([*rows, ("d", "baseline", "ok", "1.0")])[0] == 1
+    assert verdict([("z", "baseline", "ok", "1.0")])[0] == 1
+
+
+def test_us_start_file_is_plain_ascii():
+    assert (SCRIPTS / "run_us_windows.ps1").read_bytes().isascii()

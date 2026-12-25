@@ -6,6 +6,7 @@ from pathlib import Path
 
 import cupy as cp
 import numpy as np
+import pytest
 import torch
 
 from openubem.gpusim.backends.numpy_ref import run_stage_a_batch
@@ -192,3 +193,12 @@ def test_windows_setup() -> None:
         f"cupy {cupy_version}, cpu_cores={cpu_cores}, tdr={tdr_delay_s}s) | "
         f"E+={eplus_build} | stage_a_rel_win_vs_mac={rel_win_vs_mac:.3e}"
     )
+
+
+def test_windows_rust_wheel_loads() -> None:
+    """A wheel placed in ``wheels`` must be installed and import."""
+    if not list((REPO_ROOT / "wheels").glob("openubem_rust-*.whl")):
+        pytest.skip("no wheels/openubem_rust-*.whl")
+    import _openubem_rust
+
+    assert _openubem_rust is not None

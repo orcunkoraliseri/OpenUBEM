@@ -335,13 +335,17 @@ def compute_building_retrofit_deltas(
     zone_ext_areas: list[float] = []
     for zd in zones:
         surfs = zd["surfaces"]
-        zone_ext_wall_areas.append(
-            sum(
-                float(s["area"])
-                for s in surfs
-                if s["boundary"] == BOUND_OUTDOORS and s["surf_class"] == SURF_WALL
+        if "ext_wall_gross_area" in zd:
+            zone_ext_wall_areas.append(float(zd["ext_wall_gross_area"]))
+        else:
+            zone_ext_wall_areas.append(
+                sum(
+                    float(s["area"])
+                    for s in surfs
+                    if s["boundary"] == BOUND_OUTDOORS
+                    and s["surf_class"] == SURF_WALL
+                )
             )
-        )
         zone_ext_areas.append(
             sum(
                 float(s["area"])

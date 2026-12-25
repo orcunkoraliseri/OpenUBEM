@@ -40,6 +40,7 @@ from openubem.idf.surfaces import (
     _pair_interfloor_surfaces,
 )
 from openubem.idf.surface_orientation import normalise_surface_orientation
+from openubem.idf.interior_walls import interior_wall_fix_enabled, pair_interior_walls
 from openubem.idf.hvac import assign_hvac
 from openubem.idf.dhw import assign_dhw
 from openubem.idf.cooking import assign_cooking
@@ -261,6 +262,13 @@ _write_zone_volumes = write_zone_volumes
 def _wall_orientation_fix_enabled() -> bool:
     val = os.environ.get("OPENUBEM_WALL_ORIENTATION_FIX", "1").strip().lower()
     return val in {"1", "true", "on"}
+
+
+def _pair_interior_walls(idf, osm_id: str) -> None:
+    result = pair_interior_walls(idf)
+    logger.info("osm_id=%s interior wall fix paired walls=%d", osm_id, result["paired_walls"])
+    if result["unpaired"]:
+        logger.warning("osm_id=%s inside walls left outdoors=%s", osm_id, result["unpaired"])
 
 
 def _orient_surfaces(idf, osm_id: str) -> None:
@@ -611,6 +619,8 @@ class BuildingIDF:
         # 3E: extrude geometry + intersect_match + shading blocks (R2: one add_block per
         # unique footprint with num_stories=N; Z_Origin patch removed — geomeppy stacks at true z)
         extrude_geometry(self.idf, zones, context)
+        if interior_wall_fix_enabled():
+            _pair_interior_walls(self.idf, osm_id)
 
         # Reflect a room_layout→one_zone_per_floor degrade in the manifest, whichever path took
         # it — surfaces.py's intersect_match reroute (generation_status_note) or generate_layout's

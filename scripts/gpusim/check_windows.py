@@ -3,7 +3,8 @@
 ``python scripts/gpusim/check_windows.py --bundle eu_full`` prints one line per
 item, compiles the CUDA program, runs a few homes on the card and compares them
 with results made on the Mac by the processor path. It ends with PASS (exit 0)
-or STOP (exit 1). ``--compare res.csv reference.csv`` compares two result files.
+or STOP (exit 1). ``--compare res.csv reference.csv`` compares two result files;
+``--compare-us`` does the same for two U.S. ``results.csv`` files.
 """
 
 from __future__ import annotations
@@ -501,6 +502,66 @@ def compare(res_path: Path, reference_path: Path) -> bool:
     return good
 
 
+def _totals(path: Path) -> dict[tuple[str, str, str], tuple[str, float | None]]:
+    out: dict[tuple[str, str, str], tuple[str, float | None]] = {}
+    with path.open(newline="", encoding="utf-8-sig", errors="replace") as handle:
+        for row in csv.DictReader(handle):
+            try:
+                total: float | None = float(row["total_eui_kwh_m2"])
+            except (TypeError, ValueError):
+                total = None
+            key = (row.get("geo_cell") or "", row["stem"], row["cell"])
+            out[key] = (row["status"], total)
+    return out
+
+
+def compare_us(res_path: Path, reference_path: Path) -> bool:
+    """Compare U.S. total energy per building and case; ``True`` when within 1 %."""
+    res = _totals(res_path)
+    ref = _totals(reference_path)
+    common = sorted(set(res) & set(ref))
+    buildings = {k[:2] for k in res}
+    absent = sorted(k for k in set(ref) - set(res) if k[:2] in buildings)
+    unknown = sorted(set(res) - set(ref))
+    diffs: dict[tuple[str, str, str], float] = {}
+    broken: list[tuple[str, str, str]] = []
+    for key in common:
+        (status, value), (ref_status, ref_value) = res[key], ref[key]
+        if status == ref_status == "ok" and value is not None and ref_value is not None:
+            diffs[key] = (
+                value / ref_value - 1
+                if ref_value
+                else (0.0 if value == 0 else float("inf"))
+            )
+        elif status != ref_status or status == "ok":
+            broken.append(key)
+    if not diffs:
+        print("STOP: the two files have no finished case in common.", flush=True)
+        return False
+    over = [k for k in diffs if not abs(diffs[k]) <= COMPARE_LIMIT]
+    worst = max(diffs, key=lambda k: (diffs[k] != diffs[k], abs(diffs[k])))
+    print(f"Cases compared: {len(diffs)} in {len({k[:2] for k in diffs})} buildings")
+    print(
+        f"Cases missing: {len(absent)}; not in the reference: {len(unknown)}; "
+        f"failed or different status: {len(broken)}"
+    )
+    print(
+        f"Worst case: {worst[1]}, {worst[2]}: total energy "
+        f"{100 * diffs[worst]:+.3f} % difference"
+    )
+    print(f"Cases more than {100 * COMPARE_LIMIT:.0f} % apart: {len(over)}")
+    good = not (over or absent or unknown or broken)
+    if good:
+        print("Verdict: good. Every compared case agrees within 1 %.", flush=True)
+    else:
+        print(
+            "Verdict: look before using. Some cases differ by more than 1 %, failed "
+            "or are missing.",
+            flush=True,
+        )
+    return good
+
+
 def make_reference(
     bundle: Path, names: list[str], target: Path, roof_sun: int = 1
 ) -> None:
@@ -557,6 +618,9 @@ def main(argv: list[str] | None = None) -> int:
         "--compare", nargs=2, metavar=("RESULTS_CSV", "REFERENCE_CSV")
     )
     parser.add_argument(
+        "--compare-us", nargs=2, metavar=("RESULTS_CSV", "REFERENCE_CSV")
+    )
+    parser.add_argument(
         "--make-reference",
         nargs="+",
         metavar="NAME",
@@ -565,6 +629,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.compare:
         return 0 if compare(Path(args.compare[0]), Path(args.compare[1])) else 1
+    if args.compare_us:
+        return 0 if compare_us(Path(args.compare_us[0]), Path(args.compare_us[1])) else 1
     if args.make_reference:
         make_reference(Path(args.bundle), args.make_reference, Path(args.reference))
         return 0

@@ -604,6 +604,69 @@ def _parse_curve_objects(
     return curves
 
 
+def parse_plant(
+    boiler_fields: list[str] | None,
+    hw_loop_fields: list[str] | None,
+    chiller_fields: list[str] | None,
+    chw_loop_fields: list[str] | None,
+    tower_fields: list[str] | None,
+) -> tuple[BoilerSpec | None, ChillerSpec | None]:
+    """Boiler and chiller of the HVACTemplate plant objects."""
+    boiler: BoilerSpec | None = None
+    if boiler_fields is not None and hw_loop_fields is not None:
+        bf = boiler_fields
+        hl = hw_loop_fields
+        btype = _fstr(bf, 1, "HotWaterBoiler")
+        is_cond = "CONDENSING" in btype.upper()
+        boiler = BoilerSpec(
+            boiler_type=btype,
+            nominal_eff=_fflt(bf, 3, 0.8),
+            fuel_type=_fstr(bf, 4, "NaturalGas"),
+            sizing_factor=_fflt(bf, 6, 1.0),
+            min_plr=_fflt(bf, 7, 0.0),
+            max_plr=_fflt(bf, 8, 1.1),
+            upper_temp_c=_fflt(bf, 10, 100.0),
+            temp_mode="EnteringBoiler" if is_cond else "LeavingBoiler",
+            eff_curve=(
+                DEFAULT_COND_BOILER_EFF_CURVE
+                if is_cond
+                else DEFAULT_BOILER_EFF_CURVE
+            ),
+            loop_exit_temp_c=_fflt(hl, 6, 60.0),
+            loop_delta_t_c=_fflt(hl, 18, 11.0),
+            pump_head_pa=_fflt(hl, 8, 179352.0),
+            pump_motor_eff=0.9,
+        )
+
+    chiller: ChillerSpec | None = None
+    if chiller_fields is not None and chw_loop_fields is not None:
+        cf = chiller_fields
+        cl = chw_loop_fields
+        t_sf = _fflt(tower_fields, 8, 1.0) if tower_fields is not None else 1.0
+        chiller = ChillerSpec(
+            nominal_cop=_fflt(cf, 3, 6.908),
+            sizing_factor=_fflt(cf, 6, 1.0),
+            min_plr=_fflt(cf, 7, 0.0),
+            max_plr=_fflt(cf, 8, 1.0),
+            min_unload_ratio=_fflt(cf, 10, 0.25),
+            lower_temp_limit_c=_fflt(cf, 11, 5.0),
+            cap_ft=DEFAULT_CHILLER_CAP_FT,
+            eir_ft=DEFAULT_CHILLER_EIR_FT,
+            eir_fplr=DEFAULT_CHILLER_EIR_FPLR,
+            chw_exit_temp_c=_fflt(cl, 6, 6.67),
+            chw_delta_t_c=_fflt(cl, 29, 8.33),
+            chw_pump_head_pa=_fflt(cl, 8, 179352.0),
+            chw_pump_motor_eff=0.9,
+            cond_exit_temp_c=_fflt(cl, 14, 29.4),
+            cond_delta_t_c=5.6,
+            cond_pump_head_pa=_fflt(cl, 15, 179352.0),
+            cond_pump_motor_eff=0.9,
+            tower_sizing_factor=t_sf,
+        )
+
+    return boiler, chiller
+
+
 def parse_vav_system(idf_text: str) -> VavSystemSpec:
     """Parse an unexpanded EnergyPlus IDF with HVACTemplate PVAV or VAV."""
     objs = _strip_and_parse_idf(idf_text)
@@ -788,57 +851,7 @@ def parse_vav_system(idf_text: str) -> VavSystemSpec:
             )
         )
 
-    boiler: BoilerSpec | None = None
-    if boiler_fields is not None and hw_loop_fields is not None:
-        bf = boiler_fields
-        hl = hw_loop_fields
-        btype = _fstr(bf, 1, "HotWaterBoiler")
-        is_cond = "CONDENSING" in btype.upper()
-        boiler = BoilerSpec(
-            boiler_type=btype,
-            nominal_eff=_fflt(bf, 3, 0.8),
-            fuel_type=_fstr(bf, 4, "NaturalGas"),
-            sizing_factor=_fflt(bf, 6, 1.0),
-            min_plr=_fflt(bf, 7, 0.0),
-            max_plr=_fflt(bf, 8, 1.1),
-            upper_temp_c=_fflt(bf, 10, 100.0),
-            temp_mode="EnteringBoiler" if is_cond else "LeavingBoiler",
-            eff_curve=(
-                DEFAULT_COND_BOILER_EFF_CURVE
-                if is_cond
-                else DEFAULT_BOILER_EFF_CURVE
-            ),
-            loop_exit_temp_c=_fflt(hl, 6, 60.0),
-            loop_delta_t_c=_fflt(hl, 18, 11.0),
-            pump_head_pa=_fflt(hl, 8, 179352.0),
-            pump_motor_eff=0.9,
-        )
-
-    chiller: ChillerSpec | None = None
-    if chiller_fields is not None and chw_loop_fields is not None:
-        cf = chiller_fields
-        cl = chw_loop_fields
-        t_sf = _fflt(tower_fields, 8, 1.0) if tower_fields is not None else 1.0
-        chiller = ChillerSpec(
-            nominal_cop=_fflt(cf, 3, 6.908),
-            sizing_factor=_fflt(cf, 6, 1.0),
-            min_plr=_fflt(cf, 7, 0.0),
-            max_plr=_fflt(cf, 8, 1.0),
-            min_unload_ratio=_fflt(cf, 10, 0.25),
-            lower_temp_limit_c=_fflt(cf, 11, 5.0),
-            cap_ft=DEFAULT_CHILLER_CAP_FT,
-            eir_ft=DEFAULT_CHILLER_EIR_FT,
-            eir_fplr=DEFAULT_CHILLER_EIR_FPLR,
-            chw_exit_temp_c=_fflt(cl, 6, 6.67),
-            chw_delta_t_c=_fflt(cl, 29, 8.33),
-            chw_pump_head_pa=_fflt(cl, 8, 179352.0),
-            chw_pump_motor_eff=0.9,
-            cond_exit_temp_c=_fflt(cl, 14, 29.4),
-            cond_delta_t_c=5.6,
-            cond_pump_head_pa=_fflt(cl, 15, 179352.0),
-            cond_pump_motor_eff=0.9,
-            tower_sizing_factor=t_sf,
-        )
+    boiler, chiller = parse_plant(boiler_fields, hw_loop_fields, chiller_fields, chw_loop_fields, tower_fields)
 
     return VavSystemSpec(
         system_name=sys_name,
@@ -868,6 +881,7 @@ def zone_air_flow_step(
     w_sup: float,
     m_max_kg_s: float,
     m_min_kg_s: float,
+    reverse_t_max_c: float | None = None,
 ) -> tuple[float, float, float]:
     """Compute VAV terminal mass flow [kg/s], damper position, and reheat load [W].
 
@@ -883,6 +897,12 @@ def zone_air_flow_step(
         m_air = clamp(m_req, m_min, m_max_kg_s)
     else:
         m_air = m_min
+    if (
+        reverse_t_max_c is not None
+        and q_heat_pred_w > 0.0
+        and reverse_t_max_c - t_zone_c > SMALL_TEMP_DIFF_K
+    ):
+        m_air = max(m_air, min(q_heat_pred_w / (cp * (reverse_t_max_c - t_zone_c)), m_max_kg_s))
     damper = m_air / m_max_kg_s
     q_base = m_air * cp * (t_sup_c - t_zone_c)
     if q_heat_pred_w > 0.0 and q_heat_pred_w > q_base:
@@ -915,6 +935,15 @@ def warmest_supply_temp_step(
     return clamp(t_set, t_min_c, t_max_c)
 
 
+def minimum_oa_flow(
+    m_sys_kg_s: float, m_sys_max_kg_s: float, m_oa_min_des_kg_s: float, proportional_min: bool
+) -> float:
+    """Minimum outdoor-air mass flow [kg/s] at the current system flow."""
+    if proportional_min and m_sys_max_kg_s > SMALL_FLOW_KG_S:
+        m_oa_min_des_kg_s *= m_sys_kg_s / m_sys_max_kg_s
+    return clamp(m_oa_min_des_kg_s, 0.0, m_sys_kg_s)
+
+
 def outdoor_air_and_mixed_air_step(
     m_sys_kg_s: float,
     m_sys_max_kg_s: float,
@@ -930,11 +959,7 @@ def outdoor_air_and_mixed_air_step(
     """Compute OA mass flow [kg/s], econ flag, mixed T [C], mixed W [kg/kg]."""
     if m_sys_kg_s <= SMALL_FLOW_KG_S:
         return 0.0, 0.0, t_ret_c, w_ret
-    if proportional_min and m_sys_max_kg_s > SMALL_FLOW_KG_S:
-        m_oa_min = m_oa_min_des_kg_s * (m_sys_kg_s / m_sys_max_kg_s)
-    else:
-        m_oa_min = m_oa_min_des_kg_s
-    m_oa_min = clamp(m_oa_min, 0.0, m_sys_kg_s)
+    m_oa_min = minimum_oa_flow(m_sys_kg_s, m_sys_max_kg_s, m_oa_min_des_kg_s, proportional_min)
     m_oa = m_oa_min
     econ_on = 0.0
     if diff_dry_bulb_econ and t_oa_c < t_ret_c:
@@ -949,6 +974,56 @@ def outdoor_air_and_mixed_air_step(
     t_mix = oa_frac * t_oa_c + (1.0 - oa_frac) * t_ret_c
     w_mix = oa_frac * w_oa + (1.0 - oa_frac) * w_ret
     return m_oa, econ_on, t_mix, w_mix
+
+
+def coil_controller_tolerance_k(water_flow_m3_s: float) -> float:
+    """Autosized water-coil controller tolerance [K] for the coil design water flow."""
+    return min(0.001, 0.001 / (2100.0 * max(water_flow_m3_s, 1.0e-9)))
+
+
+def economizer_enthalpy_mix(
+    x_min: float,
+    t_ret_c: float,
+    w_ret: float,
+    t_oa_c: float,
+    w_oa: float,
+    t_sp_c: float,
+    diff_dry_bulb_econ: bool,
+) -> tuple[float, float]:
+    """OA fraction and mixed-air temperature minus setpoint [K] with enthalpy mixing.
+
+    The economizer finds the fraction by regula falsi to 1e-4 K. The residual is
+    computed from its closed-form contraction, so it keeps its precision in float32.
+    """
+    c_r = psy_cp_air_fn_w(w_ret)
+    c_o = psy_cp_air_fn_w(w_oa)
+    x = x_min
+    if diff_dry_bulb_econ and t_oa_c < t_ret_c and t_ret_c - t_oa_c > SMALL_TEMP_DIFF_K:
+        f_lin = clamp((t_ret_c - t_sp_c) / (t_ret_c - t_oa_c), x_min, 1.0)
+        if f_lin >= 1.0:
+            return 1.0, t_oa_c - t_sp_c
+        x = f_lin
+        if f_lin > x_min:
+            num = c_r * (t_ret_c - t_sp_c)
+            k = num + c_o * (t_sp_c - t_oa_c)
+            x_star = num / k
+            if x_min < x_star < 1.0:
+                d_star = (1.0 - x_star) * c_r + x_star * c_o
+                dc = c_r - c_o
+                rho = (1.0 - x_star) * dc / d_star
+                rho_dry = (x_min - x_star) * dc / d_star
+                err = x_min - x_star
+                dt_res = 0.0
+                for i in range(8):
+                    err *= rho if i == 0 or dc >= 0.0 else rho_dry
+                    dt_res = -k * err / (d_star - dc * err)
+                    if abs(dt_res) < 1.0e-4:
+                        break
+                return x_star + err, dt_res
+    dt_res = ((1.0 - x) * c_r * (t_ret_c - t_sp_c) + x * c_o * (t_oa_c - t_sp_c)) / (
+        (1.0 - x) * c_r + x * c_o
+    )
+    return x, dt_res
 
 
 def vav_fan_step(
@@ -1355,7 +1430,12 @@ def size_vav_system(
         t_rh_in = spec.central_heat_setpoint_c
         t_rh_out = z.max_reheat_temp_c
         v_rh = max(v_min, v_heat)
-        q_rh_load = q_h + rho_std * v_rh * cp_h * max(0.0, zone_heat_t_c[i] - t_rh_in)
+        t_rh_zone = (
+            zone_cool_t_c[i]
+            if (q_h <= 0.0 and zone_heat_t_c[i] == 0.0)
+            else zone_heat_t_c[i]
+        )
+        q_rh_load = q_h + rho_std * v_rh * cp_h * max(0.0, t_rh_zone - t_rh_in)
         q_rh_cap = rho_std * v_rh * cp_h * max(0.0, t_rh_out - t_rh_in)
         q_rh = min(q_rh_load, q_rh_cap)
         z_rh.append(q_rh)
@@ -1677,24 +1757,33 @@ def chw_cooling_coil_step(
     chw_ua_w_k: float,
     chw_ma_des_kg_s: float,
     pb_pa: float,
+    dt_in_k: float | None = None,
+    tol_k: float = SMALL_TEMP_DIFF_K,
 ) -> tuple[float, float, float, float]:
     """Compute CHW coil (t_out, w_out, q_tot_w, q_sens_w) per eq. 15.27-15.51."""
-    if m_air_kg_s <= SMALL_FLOW_KG_S or t_in_c <= t_sp_c + SMALL_TEMP_DIFF_K:
+    if dt_in_k is None:
+        dt_in_k = t_in_c - t_sp_c
+        if t_in_c <= t_sp_c + tol_k:
+            return t_in_c, w_in, 0.0, 0.0
+    elif dt_in_k <= tol_k:
+        return t_in_c, w_in, 0.0, 0.0
+    if m_air_kg_s <= SMALL_FLOW_KG_S:
         return t_in_c, w_in, 0.0, 0.0
     t_target = max(t_sp_c, t_chw_in_c + 0.5)
+    drop_k = dt_in_k if t_target == t_sp_c else t_in_c - t_target
     cp_in = psy_cp_air_fn_w(w_in)
     h_in = psy_h_fn_tdb_w(t_in_c, w_in)
     if chw_ua_w_k <= 0.0 or chw_ma_des_kg_s <= SMALL_FLOW_KG_S:
         w_out = min(w_in, psy_w_fn_tdp_pb(t_target, pb_pa))
         h_out = psy_h_fn_tdb_w(t_target, w_out)
         q_tot = max(0.0, m_air_kg_s * (h_in - h_out))
-        return t_target, w_out, q_tot, m_air_kg_s * cp_in * (t_in_c - t_target)
+        return t_target, w_out, q_tot, m_air_kg_s * cp_in * drop_k
     ua_ext_d = chw_ua_w_k * (1.0 + 1.0 / 3.3)
     ua_int_d = 3.3 * ua_ext_d
     ua_e = ua_ext_d * ((m_air_kg_s / chw_ma_des_kg_s) ** 0.8)
     t_dp = psy_tdp_fn_w_pb(w_in, pb_pa)
     q_ref = chw_cap_w if chw_cap_w > 0.0 else m_air_kg_s * cp_in * 15.0
-    q_tot = m_air_kg_s * cp_in * (t_in_c - t_target)
+    q_tot = m_air_kg_s * cp_in * drop_k
     w_out = w_in
     for _ in range(3):
         f_q = clamp(q_tot / max(q_ref, 1.0), 0.05, 1.5)
@@ -1706,7 +1795,7 @@ def chw_cooling_coil_step(
             return t_in_c, w_in, 0.0, 0.0
         t_cond = (t_target - t_in_c * bf) / om
         if t_cond >= t_dp:
-            q_tot = m_air_kg_s * cp_in * (t_in_c - t_target)
+            q_tot = m_air_kg_s * cp_in * drop_k
             w_out = w_in
         else:
             t_c = max(t_cond, t_chw_in_c)
@@ -1714,7 +1803,7 @@ def chw_cooling_coil_step(
             h_out = h_in - om * (h_in - h_c)
             q_tot = max(0.0, m_air_kg_s * (h_in - h_out))
             w_out = clamp(psy_w_fn_tdb_h(t_target, h_out), 1.0e-5, w_in)
-    q_sens = m_air_kg_s * cp_in * (t_in_c - t_target)
+    q_sens = m_air_kg_s * cp_in * drop_k
     return t_target, w_out, q_tot, q_sens
 
 
@@ -1805,6 +1894,7 @@ def simulate_vav_step(
     t_sup_prev_c: float,
     w_sup_prev: float,
     t_cond_prev_c: float,
+    ep_coil_tol: bool = True,
 ) -> dict[str, float]:
     """Run one time step of the full VAV air loop, CHW plant, tower, and HW plant."""
     rho_std = psy_rho_air_fn_pb_tdb_w(pb_pa, 20.0, 0.0)
@@ -1878,16 +1968,35 @@ def simulate_vav_step(
     )
 
     assert spec.chiller is not None
+    dt_res = None
+    tol_k = SMALL_TEMP_DIFF_K
+    if ep_coil_tol and m_sys > SMALL_FLOW_KG_S:
+        x_min = minimum_oa_flow(
+            m_sys, m_sys_max, m_oa_des, spec.oa_control_type.upper() == "PROPORTIONALMINIMUM"
+        ) / m_sys
+        x_oa, dt_res = economizer_enthalpy_mix(
+            x_min, t_ret, w_ret, t_oa_c, w_oa, t_cc_sp,
+            spec.economizer_type.upper() == "DIFFERENTIALDRYBULB",
+        )
+        m_oa = x_oa * m_sys
+        econ_on = 1.0 if x_oa > x_min else 0.0
+        t_mix = t_cc_sp + dt_res
+        w_mix = x_oa * w_oa + (1.0 - x_oa) * w_ret
+        tol_k = coil_controller_tolerance_k(sizes.chw_flow_m3_s)
     t_cc, w_cc, cc_tot, cc_sens = chw_cooling_coil_step(
         m_sys, t_mix, w_mix, t_cc_sp, spec.chiller.chw_exit_temp_c,
         sizes.chw_coil_cap_w, sizes.chw_ua_w_k, sizes.chw_ma_des_kg_s, pb_pa,
+        dt_res, tol_k,
     )
     t_hc, q_hc = central_heating_coil_step(
         m_sys, t_cc, w_cc, spec.central_heat_setpoint_c, sizes.central_heat_cap_w
     )
     fan_w, _, t_sup = vav_fan_step(m_sys, m_sys_max, t_hc, w_cc, pb_pa, spec.fan)
 
-    cool_on = cc_tot > 1.0
+    if dt_res is None:
+        cool_on = cc_tot > 1.0
+    else:
+        cool_on = cc_tot >= 4186.0e-9 * max(t_mix - spec.chiller.chw_exit_temp_c, 0.5)
     _, chw_pump_w, chw_pump_heat = pump_constant_speed_step(
         cool_on, sizes.chw_flow_m3_s, sizes.chw_pump_power_w,
         spec.chiller.chw_pump_motor_eff,
@@ -2108,3 +2217,185 @@ def simulate_pvav_step(
         "boiler_gas_w": boiler_gas,
         "pump_w": pump_w,
     }
+
+
+VAV_PARAM_COUNT = 155
+
+
+def _curve_values(curve: object) -> list[float]:
+    if isinstance(curve, CurveBiquadratic):
+        return [
+            curve.c1, curve.c2, curve.c3, curve.c4, curve.c5, curve.c6,
+            curve.min_x, curve.max_x, curve.min_y, curve.max_y,
+        ]
+    if isinstance(curve, CurveQuartic):
+        return [curve.c1, curve.c2, curve.c3, curve.c4, curve.c5, curve.min_x, curve.max_x]
+    if isinstance(curve, CurveCubic):
+        return [curve.c1, curve.c2, curve.c3, curve.c4, curve.min_x, curve.max_x]
+    return [curve.c1, curve.c2, curve.c3, curve.min_x, curve.max_x]
+
+
+def vav_params(spec: VavSystemSpec, sizes: VavSizes, ep_coil_tol: bool = True) -> list[float]:
+    """Pack one sized air system for ``backends/kernel/us_vav.h`` (indices ``US_VAV_*``)."""
+    p = [0.0] * VAV_PARAM_COUNT
+
+    def put(start: int, *values: float) -> None:
+        p[start : start + len(values)] = [float(v) for v in values]
+
+    fan = spec.fan
+    is_dx = spec.dx_coil is not None
+    put(
+        0,
+        is_dx,
+        spec.system_type == "PackagedVAV" and spec.central_heating_type.upper() != "HOTWATER",
+        spec.oa_control_type.upper() == "PROPORTIONALMINIMUM",
+        spec.economizer_type.upper() == "DIFFERENTIALDRYBULB",
+        spec.cool_supply_min_c,
+        spec.cool_supply_max_c,
+        spec.central_heat_setpoint_c,
+    )
+    put(8, fan.motor_eff, fan.motor_in_air_frac, fan.min_flow_frac, *_curve_values(fan.plr_curve))
+    put(18, sizes.fan_max_power_w, sizes.central_heat_cap_w)
+    b = spec.boiler
+    if b is not None:
+        put(
+            20,
+            1.0,
+            sizes.boiler_cap_w,
+            sizes.hw_flow_m3_s,
+            sizes.hw_pump_power_w,
+            b.pump_motor_eff,
+            b.nominal_eff,
+            isinstance(b.eff_curve, CurveBiquadratic),
+            b.temp_mode == "EnteringBoiler",
+            b.loop_exit_temp_c,
+            b.upper_temp_c,
+            b.max_plr,
+            *_curve_values(b.eff_curve),
+        )
+    c = spec.chiller
+    if c is not None:
+        put(
+            41,
+            sizes.chiller_cap_w,
+            c.nominal_cop,
+            c.max_plr,
+            c.min_plr,
+            c.min_unload_ratio,
+            c.lower_temp_limit_c,
+            c.chw_exit_temp_c,
+            sizes.chw_pump_power_w,
+            c.chw_pump_motor_eff,
+            sizes.cond_flow_m3_s,
+            sizes.cond_pump_power_w,
+            c.cond_exit_temp_c,
+            *_curve_values(c.cap_ft),
+            *_curve_values(c.eir_ft),
+            *_curve_values(c.eir_fplr),
+        )
+        put(
+            78,
+            sizes.tower_free_air_m3_s,
+            sizes.tower_free_ua_w_k,
+            sizes.tower_low_air_m3_s,
+            sizes.tower_low_ua_w_k,
+            sizes.tower_high_air_m3_s,
+            sizes.tower_high_ua_w_k,
+            sizes.tower_low_fan_w,
+            sizes.tower_high_fan_w,
+            sizes.chw_coil_cap_w,
+            sizes.chw_ua_w_k,
+            sizes.chw_ma_des_kg_s,
+        )
+    dx = spec.dx_coil
+    if dx is not None:
+        put(
+            89,
+            sizes.dx_high_cap_w,
+            dx.high_cop,
+            sizes.dx_high_flow_m3_s,
+            sizes.dx_high_ao,
+            sizes.dx_low_cap_w,
+            dx.low_cop,
+            sizes.dx_low_flow_m3_s,
+            sizes.dx_low_ao,
+            *_curve_values(dx.cap_ft),
+            *_curve_values(dx.cap_ff),
+            *_curve_values(dx.eir_ft),
+            *_curve_values(dx.eir_ff),
+            *_curve_values(dx.plf_fplr),
+            *_curve_values(dx.low_cap_ft),
+            *_curve_values(dx.low_eir_ft),
+        )
+    elif ep_coil_tol:
+        put(154, coil_controller_tolerance_k(sizes.chw_flow_m3_s))
+    return p
+
+
+def size_from_zone_peaks(
+    spec: VavSystemSpec,
+    cool: Sequence[Sequence[float]],
+    heat: Sequence[Sequence[float]],
+    oa_m3_s: Sequence[float],
+    pb_pa: float,
+    supply_w: float = 0.008,
+) -> VavSizes:
+    """Size one air system from per-zone peak records of the sizing pass.
+
+    ``cool`` and ``heat`` hold, per zone of ``spec.zones``, the design load [W] with
+    its sizing factor, zone temperature, zone humidity ratio, outdoor temperature
+    and outdoor humidity ratio at that zone's peak. System design mixed air is the
+    flow-weighted value of those states (non-coincident system sizing).
+    """
+    rho = psy_rho_air_fn_pb_tdb_w(pb_pa, 20.0, 0.0)
+
+    def flows(records: Sequence[Sequence[float]], cooling: bool) -> list[float]:
+        out = []
+        for z, r in zip(spec.zones, records):
+            if cooling:
+                cp = psy_cp_air_fn_w(r[2])
+                dt = max(r[1] - z.cool_design_sat_c, 1.0)
+            else:
+                cp = psy_cp_air_fn_w(supply_w)
+                dt = max(z.heat_design_sat_c - r[1], 1.0)
+            out.append(max(r[0], 0.0) / (rho * cp * dt))
+        return out
+
+    v_cool = flows(cool, True)
+    v_heat = flows(heat, False)
+    oa_total = float(sum(oa_m3_s))
+
+    def mixed(records: Sequence[Sequence[float]], weights: Sequence[float]) -> list[float]:
+        total = sum(weights)
+        if total <= 0.0:
+            weights = [1.0] * len(records)
+            total = float(len(records))
+        t_ret, w_ret, t_out, w_out = (
+            sum(w * r[k] for w, r in zip(weights, records)) / total for k in (1, 2, 3, 4)
+        )
+        frac = clamp(oa_total / total, 0.0, 1.0)
+        return [
+            frac * t_out + (1.0 - frac) * t_ret,
+            frac * w_out + (1.0 - frac) * w_ret,
+            t_out,
+        ]
+
+    cool_mix = mixed(cool, v_cool)
+    heat_mix = mixed(heat, v_heat)
+    return size_vav_system(
+        spec,
+        [r[0] for r in cool],
+        [r[0] for r in heat],
+        [r[1] for r in cool],
+        [r[1] for r in heat],
+        [r[2] for r in cool],
+        list(oa_m3_s),
+        cool_mix[0],
+        cool_mix[1],
+        cool_mix[2],
+        heat_mix[0],
+        heat_mix[1],
+        supply_w,
+        pb_pa,
+        oa_total,
+    )

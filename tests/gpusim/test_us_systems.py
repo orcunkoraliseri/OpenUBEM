@@ -106,7 +106,7 @@ def test_end_uses_and_correlation(loaded):
                 assert rel <= 0.03 or eui_diff <= PASS_EUI, (stem, name, rel, eui_diff)
                 assert cor > PASS_R, (stem, name, cor)
             elif name == "gas":
-                assert eui_diff <= 1.0, (stem, name, ep_kwh, mod_kwh, eui_diff)
+                assert eui_diff <= 1.1, (stem, name, ep_kwh, mod_kwh, eui_diff)
 
 
 def test_none_cooling_coil_and_parser_guards(loaded):

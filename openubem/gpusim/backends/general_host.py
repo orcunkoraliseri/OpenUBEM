@@ -13,12 +13,13 @@ import time
 
 import numpy as np
 
-from openubem.gpusim.backends.general_cuda import GeneralSimResult
+from openubem.gpusim.backends.general_cuda import GeneralSimResult, zone_case_rh
 from openubem.gpusim.general_model import (
     SYS_OUT_STRIDE,
     GeneralBatch,
     check_weather_steps,
     coil_outputs,
+    zone_hour_inputs,
     needs_sizing,
     size_zone_systems,
     sizing_batch,
@@ -152,6 +153,19 @@ typedef struct {
     int32_t has_sys;
     const float *zone_sys;
     float *zone_sys_out;
+    int32_t has_water;
+    const float *zone_water;
+    int32_t has_water_fix;
+    const int32_t *zone_water_fix_offset;
+    const float *zone_water_fix;
+    int32_t has_mult;
+    const float *zone_mult;
+    int32_t has_case;
+    const int32_t *zone_case_offset;
+    const float *zone_case_par;
+    const float *zone_case_hr;
+    float *zone_case_rh;
+    int32_t *unconverged_steps;
 } HostBatchArgs;
 
 static void run_one_building(int b, const HostBatchArgs *a,
@@ -262,7 +276,12 @@ static void run_one_building(int b, const HostBatchArgs *a,
                 a->hourly_heating_j, a->hourly_cooling_j,
                 a->zone_annual_kwh, a->zone_annual_cool_kwh, a->zone_temp_rec,
                 &max_t, &min_t, &max_h,
-                a->has_sys, a->zone_sys, a->zone_sys_out
+                a->has_sys, a->zone_sys, a->zone_sys_out,
+                a->has_water, a->zone_water,
+                a->has_water_fix, a->zone_water_fix_offset, a->zone_water_fix,
+                a->has_mult, a->zone_mult,
+                a->has_case, a->zone_case_offset, a->zone_case_par, a->zone_case_hr, a->zone_case_rh,
+                nullptr
             );
         }
         int pass_max = (GPUSIM_FABS(max_t_prev - max_t) <= a->temp_conv_tol[b]);
@@ -325,7 +344,12 @@ static void run_one_building(int b, const HostBatchArgs *a,
             a->hourly_heating_j, a->hourly_cooling_j,
             a->zone_annual_kwh, a->zone_annual_cool_kwh, a->zone_temp_rec,
             &d1, &d2, &d3,
-            a->has_sys, a->zone_sys, a->zone_sys_out
+            a->has_sys, a->zone_sys, a->zone_sys_out,
+                a->has_water, a->zone_water,
+                a->has_water_fix, a->zone_water_fix_offset, a->zone_water_fix,
+                a->has_mult, a->zone_mult,
+                a->has_case, a->zone_case_offset, a->zone_case_par, a->zone_case_hr, a->zone_case_rh,
+                a->unconverged_steps ? a->unconverged_steps + b : nullptr
         );
     }
 }
@@ -517,6 +541,19 @@ class _HostBatchArgs(ctypes.Structure):
         ("has_sys", ctypes.c_int32),
         ("zone_sys", _C_FLOAT_P),
         ("zone_sys_out", _C_FLOAT_P),
+        ("has_water", ctypes.c_int32),
+        ("zone_water", _C_FLOAT_P),
+        ("has_water_fix", ctypes.c_int32),
+        ("zone_water_fix_offset", _C_INT32_P),
+        ("zone_water_fix", _C_FLOAT_P),
+        ("has_mult", ctypes.c_int32),
+        ("zone_mult", _C_FLOAT_P),
+        ("has_case", ctypes.c_int32),
+        ("zone_case_offset", _C_INT32_P),
+        ("zone_case_par", _C_FLOAT_P),
+        ("zone_case_hr", _C_FLOAT_P),
+        ("zone_case_rh", _C_FLOAT_P),
+        ("unconverged_steps", _C_INT32_P),
     ]
 
 
@@ -537,6 +574,10 @@ def _find_cpp_compiler() -> str:
 def _load_host_library() -> ctypes.CDLL:
     """Compile on demand and cache the native C++17 shared library."""
     header_src = _HEADER_PATH.read_text(encoding="utf-8")
+    for name in ("us_single_zone.h", "us_vav.h", "us_other.h"):
+        header_src = header_src.replace(
+            f'#include "{name}"', (_KERNEL_DIR / name).read_text(encoding="utf-8")
+        )
     full_src = _HOST_WRAPPER_SRC.replace('#include "general_common.h"', header_src)
     digest = hashlib.sha256(full_src.encode("utf-8")).hexdigest()[:16]
     if digest in _LOADED_LIBS:
@@ -663,6 +704,19 @@ def run_general_host(
     wu_days = np.zeros(b_size, dtype=np.int32)
 
     has_sys = batch.zone_sys is not None
+    zone_hour = zone_hour_inputs(batch)
+    has_water = zone_hour is not None
+    has_water_fix = (
+        batch.zone_water_fix is not None and batch.zone_water_fix_offset is not None
+    )
+    has_mult = batch.zone_multiplier is not None
+    unconv = np.zeros(b_size, dtype=np.int32)
+    has_case = batch.zone_case_offset is not None
+    case_rh = (
+        np.zeros((batch.zone_case_par.shape[0], 8760), dtype=np.float32)
+        if has_case
+        else np.zeros(1, dtype=np.float32)
+    )
     sys_out = (
         np.zeros((z_tot, SYS_OUT_STRIDE), dtype=np.float32)
         if has_sys
@@ -797,6 +851,31 @@ def run_general_host(
         has_sys=1 if has_sys else 0,
         zone_sys=_f32(batch.zone_sys if has_sys else np.zeros(1, dtype=np.float32)),
         zone_sys_out=sys_out.ctypes.data_as(_C_FLOAT_P),
+        has_water=1 if has_water else 0,
+        zone_water=_f32(zone_hour if has_water else np.zeros(1, dtype=np.float32)),
+        has_water_fix=1 if has_water_fix else 0,
+        zone_water_fix_offset=_i32(
+            batch.zone_water_fix_offset if has_water_fix else np.zeros(1, dtype=np.int32)
+        ),
+        zone_water_fix=_f32(
+            batch.zone_water_fix if has_water_fix else np.zeros(1, dtype=np.float32)
+        ),
+        has_mult=1 if has_mult else 0,
+        zone_mult=_f32(
+            batch.zone_multiplier if has_mult else np.zeros(1, dtype=np.float32)
+        ),
+        unconverged_steps=unconv.ctypes.data_as(_C_INT32_P),
+        has_case=1 if has_case else 0,
+        zone_case_offset=_i32(
+            batch.zone_case_offset if has_case else np.zeros(1, dtype=np.int32)
+        ),
+        zone_case_par=_f32(
+            batch.zone_case_par if has_case else np.zeros(1, dtype=np.float32)
+        ),
+        zone_case_hr=_f32(
+            batch.zone_case_hr if has_case else np.zeros(1, dtype=np.float32)
+        ),
+        zone_case_rh=case_rh.ctypes.data_as(_C_FLOAT_P),
     )
 
     t0 = time.perf_counter()
@@ -827,4 +906,6 @@ def run_general_host(
         hourly_cooling_j=hr_cool_f64,
         annual_cooling_kwh=np.sum(hr_cool_f64, axis=1, dtype=np.float64) / 3.6e6,
         zone_annual_cool_kwh=z_cool_kwh.astype(np.float64),
+        unconverged_steps=unconv.copy(),
+        zone_case_rh_pct=zone_case_rh(batch, case_rh if has_case else None),
     )
