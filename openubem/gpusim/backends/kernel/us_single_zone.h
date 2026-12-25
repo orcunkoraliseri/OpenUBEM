@@ -284,7 +284,7 @@ GPUSIM_FN void us_sz_heating(
             o->oa_mass = frt * mass * oa_frac;
             return;
         }
-        cap_delivered = met ? cap : cap - q_defrost;
+        cap_delivered = cap;
     }
     float backup = 0.0f;
     if (t_o < s[US_SZ_P_BACKUP_MAX_T]) {

@@ -155,6 +155,12 @@ typedef struct {
     float *zone_sys_out;
     int32_t has_water;
     const float *zone_water;
+    int32_t has_water_fix;
+    const int32_t *zone_water_fix_offset;
+    const float *zone_water_fix;
+    int32_t has_mult;
+    const float *zone_mult;
+    int32_t *unconverged_steps;
 } HostBatchArgs;
 
 static void run_one_building(int b, const HostBatchArgs *a,
@@ -266,7 +272,9 @@ static void run_one_building(int b, const HostBatchArgs *a,
                 a->zone_annual_kwh, a->zone_annual_cool_kwh, a->zone_temp_rec,
                 &max_t, &min_t, &max_h,
                 a->has_sys, a->zone_sys, a->zone_sys_out,
-                a->has_water, a->zone_water
+                a->has_water, a->zone_water,
+                a->has_water_fix, a->zone_water_fix_offset, a->zone_water_fix,
+                a->has_mult, a->zone_mult, nullptr
             );
         }
         int pass_max = (GPUSIM_FABS(max_t_prev - max_t) <= a->temp_conv_tol[b]);
@@ -330,7 +338,10 @@ static void run_one_building(int b, const HostBatchArgs *a,
             a->zone_annual_kwh, a->zone_annual_cool_kwh, a->zone_temp_rec,
             &d1, &d2, &d3,
             a->has_sys, a->zone_sys, a->zone_sys_out,
-                a->has_water, a->zone_water
+                a->has_water, a->zone_water,
+                a->has_water_fix, a->zone_water_fix_offset, a->zone_water_fix,
+                a->has_mult, a->zone_mult,
+                a->unconverged_steps ? a->unconverged_steps + b : nullptr
         );
     }
 }
@@ -524,6 +535,12 @@ class _HostBatchArgs(ctypes.Structure):
         ("zone_sys_out", _C_FLOAT_P),
         ("has_water", ctypes.c_int32),
         ("zone_water", _C_FLOAT_P),
+        ("has_water_fix", ctypes.c_int32),
+        ("zone_water_fix_offset", _C_INT32_P),
+        ("zone_water_fix", _C_FLOAT_P),
+        ("has_mult", ctypes.c_int32),
+        ("zone_mult", _C_FLOAT_P),
+        ("unconverged_steps", _C_INT32_P),
     ]
 
 
@@ -676,6 +693,11 @@ def run_general_host(
     has_sys = batch.zone_sys is not None
     zone_hour = zone_hour_inputs(batch)
     has_water = zone_hour is not None
+    has_water_fix = (
+        batch.zone_water_fix is not None and batch.zone_water_fix_offset is not None
+    )
+    has_mult = batch.zone_multiplier is not None
+    unconv = np.zeros(b_size, dtype=np.int32)
     sys_out = (
         np.zeros((z_tot, SYS_OUT_STRIDE), dtype=np.float32)
         if has_sys
@@ -812,6 +834,18 @@ def run_general_host(
         zone_sys_out=sys_out.ctypes.data_as(_C_FLOAT_P),
         has_water=1 if has_water else 0,
         zone_water=_f32(zone_hour if has_water else np.zeros(1, dtype=np.float32)),
+        has_water_fix=1 if has_water_fix else 0,
+        zone_water_fix_offset=_i32(
+            batch.zone_water_fix_offset if has_water_fix else np.zeros(1, dtype=np.int32)
+        ),
+        zone_water_fix=_f32(
+            batch.zone_water_fix if has_water_fix else np.zeros(1, dtype=np.float32)
+        ),
+        has_mult=1 if has_mult else 0,
+        zone_mult=_f32(
+            batch.zone_multiplier if has_mult else np.zeros(1, dtype=np.float32)
+        ),
+        unconverged_steps=unconv.ctypes.data_as(_C_INT32_P),
     )
 
     t0 = time.perf_counter()
@@ -842,4 +876,5 @@ def run_general_host(
         hourly_cooling_j=hr_cool_f64,
         annual_cooling_kwh=np.sum(hr_cool_f64, axis=1, dtype=np.float64) / 3.6e6,
         zone_annual_cool_kwh=z_cool_kwh.astype(np.float64),
+        unconverged_steps=unconv.copy(),
     )

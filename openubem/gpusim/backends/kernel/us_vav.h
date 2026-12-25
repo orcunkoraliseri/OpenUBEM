@@ -693,7 +693,7 @@ GPUSIM_FN void us_vav_zone_step(
     float q_base = m * cp * (t_sup - heat_sp);
     float q_rh = (q_h > 0.0f && q_h > q_base) ? q_h - q_base : 0.0f;
     q_rh = GPUSIM_FMIN(q_rh, GPUSIM_FMAX(0.0f, m * cp * (t_max - t_sup)));
-    if (sys[US_VAV_Z_RH_CAP] > 0.0f) q_rh = GPUSIM_FMIN(q_rh, sys[US_VAV_Z_RH_CAP]);
+    if (sys[US_VAV_Z_RH_CAP] >= 0.0f) q_rh = GPUSIM_FMIN(q_rh, sys[US_VAV_Z_RH_CAP]);
     if (m <= US_VAV_SMALL_FLOW) {
         m = 0.0f;
         q_rh = 0.0f;

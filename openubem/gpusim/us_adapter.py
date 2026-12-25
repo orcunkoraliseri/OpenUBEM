@@ -592,6 +592,40 @@ def _zone_no_cooling_blocks(objects: list[ParsedIdfObject]) -> list[str]:
     ]
 
 
+def _replace_field_value_outside_comments(
+    piece: str, field_index: int, new_value: str
+) -> tuple[str, bool]:
+    """Replace one IDF field token in ``piece`` without touching ``!`` comments."""
+    idx = 0
+    length = len(piece)
+    cur_field = 0
+    tok_start: int | None = None
+    tok_end = 0
+    while idx < length:
+        ch = piece[idx]
+        if ch == "!":
+            nl = piece.find("\n", idx)
+            idx = length if nl < 0 else nl + 1
+            continue
+        if ch in (",", ";"):
+            if cur_field == field_index:
+                if tok_start is None:
+                    return piece[:idx] + new_value + piece[idx:], True
+                old_tok = piece[tok_start:tok_end]
+                if old_tok.casefold() == new_value.casefold():
+                    return piece, False
+                return piece[:tok_start] + new_value + piece[tok_end:], True
+            cur_field += 1
+            tok_start = None
+            tok_end = 0
+        elif not ch.isspace():
+            if tok_start is None:
+                tok_start = idx
+            tok_end = idx + 1
+        idx += 1
+    return piece, False
+
+
 def expose_us_roofs(text: str) -> tuple[str, int]:
     """Give outdoor roofs and ceilings sun and wind exposure (FINDING 302).
 
@@ -618,9 +652,21 @@ def expose_us_roofs(text: str) -> tuple[str, int]:
             continue
         if fields[boundary + 2 : boundary + 4] == ["SUNEXPOSED", "WINDEXPOSED"]:
             continue
-        piece = re.sub(r"\bNoSun\b", "SunExposed", piece, count=1, flags=re.I)
-        pieces[i] = re.sub(r"\bNoWind\b", "WindExposed", piece, count=1, flags=re.I)
-        changed += 1
+        updated = piece
+        did_change = False
+        if fields[boundary + 2] == "NOSUN":
+            updated, chg = _replace_field_value_outside_comments(
+                updated, boundary + 2, "SunExposed"
+            )
+            did_change = did_change or chg
+        if fields[boundary + 3] == "NOWIND":
+            updated, chg = _replace_field_value_outside_comments(
+                updated, boundary + 3, "WindExposed"
+            )
+            did_change = did_change or chg
+        if did_change:
+            pieces[i] = updated
+            changed += 1
     return "".join(pieces), changed
 
 
@@ -701,6 +747,29 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
 
     ideal_emitted = 0
     if not has_ideal_loads:
+        conditioned_zones = {
+            _field(obj, 0).casefold()
+            for obj in objects
+            if (
+                (
+                    obj.obj_type.startswith("HVACTEMPLATE:ZONE:")
+                    and obj.obj_type != "HVACTEMPLATE:ZONE:IDEALLOADSAIRSYSTEM"
+                )
+                or obj.obj_type == "ZONEHVAC:EQUIPMENTCONNECTIONS"
+            )
+            and _field(obj, 0)
+        }
+        if conditioned_zones:
+            unconditioned = [
+                zname
+                for zname in zone_names
+                if zname.casefold() not in conditioned_zones
+            ]
+            if unconditioned:
+                raise ValueError(
+                    "Unconditioned zone(s) without HVAC template are not supported: "
+                    f"{unconditioned}"
+                )
         sole_tstat = (
             next(iter(thermostat_names.values()))
             if len(thermostat_names) == 1
@@ -750,8 +819,8 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
 
 def _surface_polygon_area(fields: list[str]) -> float:
     """Compute planar polygon area via Newell's method from BuildingSurface fields."""
-    n_verts_raw = _to_float(fields[9], default=None) if len(fields) > 9 else None
-    coord_tokens = fields[10:] if len(fields) > 10 else []
+    n_verts_raw = _to_float(fields[10], default=None) if len(fields) > 10 else None
+    coord_tokens = fields[11:] if len(fields) > 11 else []
     n_avail = len(coord_tokens) // 3
     n_verts = int(round(n_verts_raw)) if n_verts_raw is not None else n_avail
     if n_verts <= 0 or n_verts > n_avail:

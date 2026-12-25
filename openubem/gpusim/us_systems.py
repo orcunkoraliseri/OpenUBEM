@@ -412,7 +412,7 @@ def heating_step(
             )
         if met and plr + (q_defrost / cap if cap > 0.0 else 0.0) <= 1.0:
             return frt, elec, defrost, gas, cap * plr
-        cap_delivered = cap if met else cap - q_defrost
+        cap_delivered = cap
     backup = 0.0
     if t_o < s["backup_max_t"]:
         limit = mass * cp * (T_SUPPLY_HEAT - (t_m + rise)) - cap_delivered
@@ -514,6 +514,8 @@ def heating_design_capacity(
     w_out: float,
     rho: float,
 ) -> float:
+    if flow <= 0.0:
+        return 0.0
     frac = min(oa_flow / flow, 1.0)
     t_m = t_zone + frac * (t_out - t_zone)
     w_m = w_zone + frac * (w_out - w_zone)
@@ -530,6 +532,7 @@ def size(spec: dict, design: dict, elevation: float) -> dict:
     flow_h = d.get("heat_flow") or design_flow(
         d["heat_load"], d.get("heat_t_zone_avg", d["heat_t_zone"]), T_SUPPLY_HEAT, rho
     )
+    flow_h = max(flow_h, d["oa_flow"])
     flow = max(flow_c, flow_h)
     mass = rho * flow
     fan_power = flow * spec["fan_dp"] / spec["fan_eff"]
@@ -543,7 +546,7 @@ def size(spec: dict, design: dict, elevation: float) -> dict:
         "shr": 0.0,
         "a0": 0.0,
     }
-    if spec["cooling"]:
+    if spec["cooling"] and (d.get("cool_flow") or d["cool_load"] > 0.0):
         frac = out["oa_fraction"]
         t_m = d["cool_t_zone"] + frac * (d["cool_t_out"] - d["cool_t_zone"])
         w_m = d["cool_w_zone"] + frac * (d["cool_w_out"] - d["cool_w_zone"])

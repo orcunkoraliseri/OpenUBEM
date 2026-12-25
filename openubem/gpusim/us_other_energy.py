@@ -24,6 +24,57 @@ MONTH_DAYS: tuple[int, ...] = (31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
 WATER_RHO_KG_M3: float = 1000.0
 WATER_CP_J_KG_K: float = 4180.0
 WATER_RHO_CP_J_M3_K: float = WATER_RHO_KG_M3 * WATER_CP_J_KG_K
+WATER_PROP_RHO_KG_M3: tuple[float, ...] = (
+    999.8,
+    999.9,
+    999.7,
+    999.1,
+    998.2,
+    997.0,
+    995.6,
+    994.0,
+    992.2,
+    990.2,
+    988.0,
+    985.7,
+    983.2,
+    980.5,
+    977.7,
+    974.8,
+    971.8,
+    968.6,
+    965.3,
+    961.9,
+    958.3,
+)
+WATER_PROP_CP_J_KG_K: tuple[float, ...] = (
+    4217.0,
+    4198.0,
+    4191.0,
+    4185.0,
+    4181.0,
+    4179.0,
+    4180.0,
+    4180.0,
+    4180.0,
+    4180.0,
+    4181.0,
+    4183.0,
+    4185.0,
+    4188.0,
+    4192.0,
+    4196.0,
+    4200.0,
+    4203.0,
+    4208.0,
+    4213.0,
+    4218.0,
+)
+WATER_INIT_RHO_KG_M3: float = 999.9
+MIN_DEADBAND_INPUT_C: float = 0.0001
+DEFAULT_DEADBAND_C: float = 0.5
+WT_INFINITY_S: float = 99999999.9
+DEFAULT_TIMESTEP_SPH: int = 6
 DEFAULT_MAINS_TEMP_C: float = 10.0
 DEFAULT_ZONE_AMBIENT_C: float = 22.0
 DEFAULT_ZONE_RH_PCT: float = 50.0
@@ -32,6 +83,90 @@ ICE_FUSION_J_KG: float = 334_000.0
 WATER_VAP_J_KG: float = 2_501_000.0
 CASE_R_AIR_M2_K_W: float = 0.3169
 EVAP_COND_PUMP_W_PER_W: float = 0.004266
+DEFAULT_EVAP_COND_PUMP_W: float = 1000.0
+EVAP_COND_CUTOUT_TDB_C: float = 4.0
+
+_ZONE_FIELDS: tuple[str, ...] = (
+    "Name",
+    "Direction of Relative North",
+    "X Origin",
+    "Y Origin",
+    "Z Origin",
+    "Type",
+    "Multiplier",
+    "Ceiling Height",
+    "Volume",
+    "Floor Area",
+)
+_ZONE_IDX: dict[str, int] = {name: i for i, name in enumerate(_ZONE_FIELDS)}
+
+_RACK_FIELDS: tuple[str, ...] = (
+    "Name",
+    "Heat Rejection Location",
+    "Design Compressor Rack COP",
+    "Compressor Rack COP Function of Temperature Curve Name",
+    "Design Condenser Fan Power",
+    "Condenser Fan Power Function of Temperature Curve Name",
+    "Condenser Type",
+    "Water-Cooled Condenser Inlet Node Name",
+    "Water-Cooled Condenser Outlet Node Name",
+    "Water-Cooled Loop Flow Type",
+    "Water-Cooled Condenser Outlet Temperature Schedule Name",
+    "Water-Cooled Condenser Design Flow Rate",
+    "Water-Cooled Condenser Maximum Flow Rate",
+    "Water-Cooled Condenser Maximum Water Outlet Temperature",
+    "Water-Cooled Condenser Minimum Water Inlet Temperature",
+    "Evaporative Condenser Availability Schedule Name",
+    "Evaporative Condenser Effectiveness",
+    "Evaporative Condenser Air Flow Rate",
+    "Basin Heater Capacity",
+    "Basin Heater Setpoint Temperature",
+    "Design Evaporative Condenser Water Pump Power",
+    "Evaporative Water Supply Tank Name",
+    "Condenser Air Inlet Node Name",
+    "End-Use Subcategory",
+    "Refrigeration Case Name or WalkIn Name or CaseAndWalkInList Name",
+    "Heat Rejection Zone Name",
+)
+_RACK_IDX: dict[str, int] = {name: i for i, name in enumerate(_RACK_FIELDS)}
+
+_CASE_FIELDS: tuple[str, ...] = (
+    "Name",
+    "Availability Schedule Name",
+    "Zone Name",
+    "Rated Ambient Temperature",
+    "Rated Ambient Relative Humidity",
+    "Rated Total Cooling Capacity per Unit Length",
+    "Rated Latent Heat Ratio",
+    "Rated Runtime Fraction",
+    "Case Length",
+    "Case Operating Temperature",
+    "Latent Case Credit Curve Type",
+    "Latent Case Credit Curve Name",
+    "Standard Case Fan Power per Unit Length",
+    "Operating Case Fan Power per Unit Length",
+    "Standard Case Lighting Power per Unit Length",
+    "Installed Case Lighting Power per Unit Length",
+    "Case Lighting Schedule Name",
+    "Fraction of Lighting Energy to Case",
+    "Case Anti-Sweat Heater Power per Unit Length",
+    "Minimum Anti-Sweat Heater Power per Unit Length",
+    "Anti-Sweat Heater Control Type",
+    "Humidity at Zero Anti-Sweat Heater Energy",
+    "Case Height",
+    "Fraction of Anti-Sweat Heater Energy to Case",
+    "Case Defrost Power per Unit Length",
+    "Case Defrost Type",
+    "Case Defrost Schedule Name",
+    "Case Defrost Drip-Down Schedule Name",
+    "Defrost Energy Correction Curve Type",
+    "Defrost Energy Correction Curve Name",
+    "Under Case HVAC Return Air Fraction",
+    "Refrigerated Case Restocking Schedule Name",
+    "Case Credit Fraction Schedule Name",
+    "Design Evaporator Temperature or Brine Inlet Temperature",
+)
+_CASE_IDX: dict[str, int] = {name: i for i, name in enumerate(_CASE_FIELDS)}
 
 T27_END_USES: tuple[str, ...] = (
     "heating_eui_kwh_m2",
@@ -452,6 +587,56 @@ def compute_water_mains_temp_c(
     return (tm_f - 32.0) / 1.8
 
 
+def _normalize_zone_series_map(
+    raw_map: dict[str, np.ndarray] | None,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], set[str]] | None:
+    """Index full casefolded keys and unambiguous bare zone names from ``b::ROOM``."""
+    if raw_map is None:
+        return None
+    full_map: dict[str, np.ndarray] = {}
+    bare_map: dict[str, np.ndarray] = {}
+    bare_sources: dict[str, set[str]] = {}
+    for raw_key, raw_vals in raw_map.items():
+        full_key = raw_key.strip().casefold()
+        arr = np.asarray(raw_vals, dtype=np.float64)
+        full_map[full_key] = arr
+        if "::" in full_key:
+            bare_key = full_key.rsplit("::", 1)[1].strip()
+            bare_sources.setdefault(bare_key, set()).add(full_key)
+            bare_map[bare_key] = arr
+    ambiguous = {bk for bk, srcs in bare_sources.items() if len(srcs) > 1}
+    for bk in ambiguous:
+        bare_map.pop(bk, None)
+    return full_map, bare_map, ambiguous
+
+
+def _lookup_zone_series(
+    zone_index: tuple[dict[str, np.ndarray], dict[str, np.ndarray], set[str]] | None,
+    raw_zone_name: str,
+    *,
+    default_val: float,
+    label: str,
+) -> np.ndarray:
+    """Look up hourly zone series by exact or ``building::ROOM`` bare name."""
+    if zone_index is None:
+        return np.full(8760, default_val, dtype=np.float64)
+    full_map, bare_map, ambiguous = zone_index
+    zkey = raw_zone_name.strip().casefold()
+    if zkey in full_map:
+        return full_map[zkey]
+    if zkey in ambiguous:
+        raise ValueError(
+            f"Ambiguous zone name {raw_zone_name!r} in {label}: "
+            "matches multiple building prefixes"
+        )
+    if zkey in bare_map:
+        return bare_map[zkey]
+    sample = sorted(full_map.keys())[:5]
+    raise ValueError(
+        f"Zone {raw_zone_name!r} not found in {label} (available sample: {sample})"
+    )
+
+
 def _resolve_zone_structures(
     objects: list[ParsedIdfObject],
 ) -> tuple[
@@ -468,13 +653,13 @@ def _resolve_zone_structures(
     for obj in objects:
         if obj.obj_type != "ZONE":
             continue
-        zname = _field(obj, 0)
+        zname = _field(obj, _ZONE_IDX["Name"])
         if not zname:
             continue
         zkey = zname.casefold()
         zone_names.append(zname)
-        zone_area_declared[zkey] = _float_field(obj, 9, 0.0)
-        mult = max(1.0, _float_field(obj, 5, 1.0))
+        zone_area_declared[zkey] = _float_field(obj, _ZONE_IDX["Floor Area"], 0.0)
+        mult = max(1.0, _float_field(obj, _ZONE_IDX["Multiplier"], 1.0))
         zone_mult[zkey] = mult
 
     poly_areas: dict[str, float] = {}
@@ -549,18 +734,31 @@ def _expand_zone_targets(
     return []
 
 
+def _parse_steps_per_hour(objects: list[ParsedIdfObject]) -> int:
+    """Read IDF Timestep field 0, defaulting to 6 steps per hour."""
+    for obj in objects:
+        if obj.obj_type == "TIMESTEP":
+            val = _float_field(obj, 0, float(DEFAULT_TIMESTEP_SPH))
+            return max(1, min(60, int(round(val))))
+    return DEFAULT_TIMESTEP_SPH
+
+
 def _simulate_water_heater_mixed(
     wh: ParsedIdfObject,
     tm_c: np.ndarray,
     dry_bulb_hr_c: np.ndarray,
-    zone_temps_c: dict[str, np.ndarray],
+    zone_temps_index: (
+        tuple[dict[str, np.ndarray], dict[str, np.ndarray], set[str]] | None
+    ),
     const_scheds: dict[str, float],
     compact_scheds: dict[str, np.ndarray],
     file_scheds: dict[str, ParsedIdfObject],
     curves: dict[str, ParsedIdfObject],
     search_dirs: list[Path],
+    *,
+    steps_per_hour: int = DEFAULT_TIMESTEP_SPH,
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """Simulate WaterHeater:Mixed per EnergyPlus Engineering Ref §19.3.1."""
+    """Simulate WaterHeater:Mixed per EnergyPlus v23.1.0 WaterThermalTanks.cc."""
     tank_vol = max(_float_field(wh, 1, 0.3785), 0.00379)
     t_set_hr = _resolve_hourly_schedule(
         _field(wh, 2),
@@ -570,11 +768,15 @@ def _simulate_water_heater_mixed(
         search_dirs,
         60.0,
     )
-    deadband = max(0.0, _float_field(wh, 3, 0.0))
+    raw_deadband = _float_field(wh, 3, 0.0)
+    deadband = (
+        raw_deadband if raw_deadband > MIN_DEADBAND_INPUT_C else DEFAULT_DEADBAND_C
+    )
     t_max = _float_field(wh, 4, DEFAULT_WATER_HEATER_MAX_TEMP_C)
     ctrl = _field(wh, 5, "Cycle").casefold()
+    is_cycle = ctrl == "cycle"
     cap_max = max(0.0, _float_field(wh, 6, 0.0))
-    cap_min = max(0.0, _float_field(wh, 7, 0.0))
+    cap_min = cap_max if is_cycle else max(0.0, _float_field(wh, 7, 0.0))
     fuel_heater = _norm_fuel(_field(wh, 10, "Electricity"))
     eff = max(1.0e-6, _float_field(wh, 11, 1.0))
     plf_curve = curves.get(_field(wh, 12).casefold())
@@ -598,9 +800,11 @@ def _simulate_water_heater_mixed(
     elif amb_ind == "outdoors":
         t_amb_hr = dry_bulb_hr_c
     else:
-        zkey = _field(wh, 21).casefold()
-        t_amb_hr = zone_temps_c.get(
-            zkey, np.full(8760, DEFAULT_ZONE_AMBIENT_C, dtype=np.float64)
+        t_amb_hr = _lookup_zone_series(
+            zone_temps_index,
+            _field(wh, 21),
+            default_val=DEFAULT_ZONE_AMBIENT_C,
+            label="zone_temps_c",
         )
 
     ua_off = max(0.0, _float_field(wh, 23, 0.0))
@@ -628,146 +832,511 @@ def _simulate_water_heater_mixed(
         else tm_c
     )
 
-    m_dot_cp_hr = pk_flow * flow_frac_hr * WATER_RHO_CP_J_M3_K
-    q_draw_req = m_dot_cp_hr * (t_set_hr - t_cold_hr)
-    q_loss_ss = ua_on * (t_set_hr - t_amb_hr)
-    q_ss_net = q_draw_req + q_loss_ss - p_on_rate * f_on_tank
+    t_db_hr = t_set_hr - deadband
+    m_use_np = pk_flow * flow_frac_hr * WATER_INIT_RHO_KG_M3
+    t_grid = np.linspace(0.0, 100.0, len(WATER_PROP_RHO_KG_M3), dtype=np.float64)
+    rho_db_hr = np.interp(t_db_hr, t_grid, WATER_PROP_RHO_KG_M3)
+    cp_db_hr = np.interp(t_db_hr, t_grid, WATER_PROP_CP_J_KG_K)
+    m_kg_db_hr = rho_db_hr * tank_vol
+    inv_cp_hr = 1.0 / cp_db_hr
+    inv_m_cp_hr = 1.0 / (m_kg_db_hr * cp_db_hr)
 
-    can_closed_form = (
-        deadband == 0.0
-        and abs(ua_on - ua_off) < 1.0e-9
-        and p_off_rate == 0.0
-        and p_on_rate == 0.0
-        and plf_curve is None
-        and float(np.max(q_ss_net)) <= cap_max
+    sph = max(1, int(steps_per_hour))
+    sec_in_step = 3600.0 / sph
+    max_cycles = int(sec_in_step)
+    q_off_tank = p_off_rate * f_off_tank
+    q_on_tank = p_on_rate * f_on_tank
+    q_on_heat = q_on_tank + cap_max
+    inv_3600_kw = 1.0 / 3_600_000.0
+    inf_s = WT_INFINITY_S
+    rho_tbl = WATER_PROP_RHO_KG_M3
+    cp_tbl = WATER_PROP_CP_J_KG_K
+    _log = math.log
+    _exp = math.exp
+    no_plf = plf_curve is None
+    has_p_on = p_on_rate > 0.0
+    has_p_off = p_off_rate > 0.0
+    inv_eff = 1.0 / eff
+    can_fast_merge = is_cycle and no_plf and sph > 1
+    merged_max_cyc = max_cycles * sph + 1
+    cyc_margin = max_cycles - 1
+
+    loss_on_hr = ua_on * inv_cp_hr + m_use_np
+    loss_off_hr = ua_off * inv_cp_hr + m_use_np
+    m_t_use_hr = m_use_np * t_cold_hr
+    q_need_on_hr = (
+        m_use_np * cp_db_hr * (t_set_hr - t_cold_hr)
+        + ua_on * (t_set_hr - t_amb_hr)
+        - q_on_tank
     )
-    if can_closed_form:
-        q_heat_hr = np.maximum(q_ss_net, 0.0) / 1000.0
-        fuel_hr = q_heat_hr / eff
-        return {fuel_heater: fuel_hr}, q_heat_hr
 
-    m_cp = tank_vol * WATER_RHO_CP_J_M3_K
-    dt = 3600.0
-    t_tank = float(t_set_hr[0])
-    heater_on = False
-    q_heat_hr = np.zeros(8760, dtype=np.float64)
-    fuel_arrays: dict[str, np.ndarray] = {}
+    def _vec_ode(
+        loss_arr: np.ndarray,
+        ua_val: float,
+        q_val: float,
+        ti_arr: np.ndarray,
+        tf_arr: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        a_arr = np.where(
+            loss_arr != 0.0,
+            (q_val * inv_cp_hr + ua_val * t_amb_hr * inv_cp_hr + m_t_use_hr)
+            / m_kg_db_hr,
+            q_val * inv_m_cp_hr,
+        )
+        b_arr = np.where(loss_arr != 0.0, -loss_arr / m_kg_db_hr, 0.0)
+        safe_b = np.where(loss_arr != 0.0, b_arr, -1.0)
+        t_inf_arr = np.where(loss_arr != 0.0, -a_arr / safe_b, 0.0)
+        denom = ti_arr - t_inf_arr
+        safe_denom = np.where(denom != 0.0, denom, 1.0)
+        qr = (tf_arr - t_inf_arr) / safe_denom
+        valid_exp = (
+            (loss_arr != 0.0)
+            & (t_inf_arr != ti_arr)
+            & (t_inf_arr != tf_arr)
+            & (qr > 0.0)
+        )
+        safe_qr = np.where(valid_exp, qr, 1.0)
+        t_exp = np.log(safe_qr) / safe_b
+        safe_a = np.where(a_arr != 0.0, a_arr, 1.0)
+        t_lin = np.where(
+            (loss_arr == 0.0) & (a_arr != 0.0), (tf_arr - ti_arr) / safe_a, inf_s
+        )
+        t_arr = np.where(loss_arr != 0.0, np.where(valid_exp, t_exp, inf_s), t_lin)
+        t_arr = np.where(t_arr < 0.0, inf_s, t_arr)
+        return a_arr, b_arr, t_inf_arr, t_arr
 
-    def _add_fuel(f_name: str, hr_idx: int, val_kwh: float) -> None:
-        if val_kwh <= 0.0:
-            return
-        if f_name not in fuel_arrays:
-            fuel_arrays[f_name] = np.zeros(8760, dtype=np.float64)
-        fuel_arrays[f_name][hr_idx] += val_kwh
+    a_on_hr, b_on_hr, t_inf_on_hr, t_on_full_hr = _vec_ode(
+        loss_on_hr, ua_on, q_on_heat, t_db_hr, t_set_hr
+    )
+    a_off_hr, b_off_hr, t_inf_off_hr, t_off_full_hr = _vec_ode(
+        loss_off_hr, ua_off, q_off_tank, t_set_hr, t_db_hr
+    )
+
+    m_use_list = m_use_np.tolist()
+    t_set_list = t_set_hr.tolist()
+    t_db_list = t_db_hr.tolist()
+    t_amb_list = t_amb_hr.tolist()
+    t_cold_list = t_cold_hr.tolist()
+    loss_on_list = loss_on_hr.tolist()
+    loss_off_list = loss_off_hr.tolist()
+    a_on_list = a_on_hr.tolist()
+    b_on_list = b_on_hr.tolist()
+    t_inf_on_list = t_inf_on_hr.tolist()
+    t_on_full_list = t_on_full_hr.tolist()
+    a_off_list = a_off_hr.tolist()
+    b_off_list = b_off_hr.tolist()
+    t_inf_off_list = t_inf_off_hr.tolist()
+    t_off_full_list = t_off_full_hr.tolist()
+    q_need_on_list = q_need_on_hr.tolist()
+
+    t_tank = float(t_set_list[0])
+    mode = 0
+    q_heat_list = [0.0] * 8760
+    fuel_heater_list = [0.0] * 8760
+    fuel_on_list = [0.0] * 8760 if has_p_on else None
+    fuel_off_list = [0.0] * 8760 if has_p_off else None
+    mc_p1 = max_cycles + 1
+    mc_hr_all = (
+        is_cycle
+        and no_plf
+        and not has_p_on
+        and not has_p_off
+        and bool(np.all(t_set_hr == t_set_hr[0]))
+        and bool(np.all(q_need_on_hr < cap_max))
+        and bool(np.all(t_on_full_hr > 0.0))
+        and bool(np.all(t_on_full_hr < inf_s))
+        and bool(np.all(t_off_full_hr > 0.0))
+        and bool(np.all(t_off_full_hr < inf_s))
+        and bool(np.all((t_on_full_hr + t_off_full_hr) * mc_p1 <= sec_in_step))
+    )
+    if mc_hr_all:
+        h0_on = max_cycles * t_on_full_list[0]
+        if sph > 1:
+            h0_on += (sph - 1) * mc_p1 * t_on_full_list[0]
+        q_heat_np = sph * mc_p1 * cap_max * t_on_full_hr * inv_3600_kw
+        q_heat_np[0] = cap_max * h0_on * inv_3600_kw
+        fuel_np = q_heat_np * inv_eff
+        return {fuel_heater: fuel_np}, q_heat_np
 
     for h in range(8760):
-        t_set = float(t_set_hr[h])
-        t_cut_in = t_set - deadband
-        t_amb = float(t_amb_hr[h])
-        t_use = float(t_cold_hr[h])
-        mc_use = float(m_dot_cp_hr[h])
+        t_set = t_set_list[h]
+        t_db = t_db_list[h]
+        t_amb = t_amb_list[h]
+        t_use = t_cold_list[h]
+        m_use = m_use_list[h]
+        loss_on = loss_on_list[h]
+        loss_off = loss_off_list[h]
+        a_on = a_on_list[h]
+        b_on = b_on_list[h]
+        t_inf_on = t_inf_on_list[h]
+        t_on_full = t_on_full_list[h]
+        a_off = a_off_list[h]
+        b_off = b_off_list[h]
+        t_inf_off = t_inf_off_list[h]
+        t_off_full = t_off_full_list[h]
+        q_need_on = q_need_on_list[h]
+
         if ctrl == "modulate":
-            q_req = (
-                mc_use * (t_set - t_use)
-                + ua_on * (t_set - t_amb)
-                - p_on_rate * f_on_tank
-            )
+            q_req = q_need_on
             if cap_min <= q_req <= cap_max:
-                q_h = q_req
                 t_tank = t_set
-                rt = 1.0
-                plr = q_h / max(cap_max, 1.0e-9)
-                plf = float(_eval_curve_1d(plf_curve, plr))
-                plf = max(0.1, plf)
-                q_heat_hr[h] = q_h / 1000.0
-                _add_fuel(fuel_heater, h, (q_h / 1000.0) / (eff * plf))
-                _add_fuel(fuel_on, h, (p_on_rate / 1000.0) * rt)
+                mode = 1
+                plr = q_req / cap_max if cap_max > 0.0 else 0.0
+                plf = (
+                    max(0.1, float(_eval_curve_1d(plf_curve, plr)))
+                    if not no_plf
+                    else 1.0
+                )
+                q_kwh = q_req / 1000.0
+                q_heat_list[h] = q_kwh
+                fuel_heater_list[h] += q_kwh * inv_eff / plf
+                if fuel_on_list is not None:
+                    fuel_on_list[h] += p_on_rate / 1000.0
                 continue
 
-        t_rem = dt
-        q_tot_j = 0.0
-        on_time = 0.0
-        off_time = 0.0
-        if t_tank <= t_cut_in:
-            heater_on = True
-        elif t_tank >= t_set:
-            heater_on = False
-
-        def _step_segment_time(
-            t_start: float, t_target_val: float, is_on: bool, max_dt: float
-        ) -> tuple[float, float, bool]:
-            ua_val = ua_on if is_on else ua_off
-            q_h_val = cap_max if is_on else 0.0
-            q_p_val = p_on_rate * f_on_tank if is_on else p_off_rate * f_off_tank
-            b_val = -(ua_val + mc_use) / m_cp
-            a_val = (q_h_val + q_p_val + ua_val * t_amb + mc_use * t_use) / m_cp
-            if abs(b_val) > 1.0e-12:
-                t_inf = -a_val / b_val
-                t_end = t_inf + (t_start - t_inf) * math.exp(b_val * max_dt)
-                crossed = (
-                    is_on and t_end >= t_target_val and t_start < t_target_val
-                ) or (
-                    (not is_on) and t_end <= t_target_val and t_start > t_target_val
-                )
-                if crossed:
-                    ratio_ln = (t_target_val - t_inf) / (t_start - t_inf)
-                    seg = min(
-                        max_dt,
-                        max(0.0, math.log(max(ratio_ln, 1.0e-12)) / b_val),
-                    )
-                    return seg, t_target_val, True
-                return max_dt, min(t_end, t_max), False
-            t_end = t_start + a_val * max_dt
-            crossed = (is_on and a_val > 0.0 and t_end >= t_target_val) or (
-                (not is_on) and a_val < 0.0 and t_end <= t_target_val
-            )
-            if crossed and abs(a_val) > 1.0e-12:
-                seg = min(max_dt, max(0.0, (t_target_val - t_start) / a_val))
-                return seg, t_target_val, True
-            return max_dt, min(t_end, t_max), False
-
-        for _ in range(4):
-            if t_rem <= 1.0e-6:
-                break
-            t_target = t_set if heater_on else t_cut_in
-            t_seg, t_tank, hit = _step_segment_time(t_tank, t_target, heater_on, t_rem)
-            if heater_on:
-                q_tot_j += cap_max * t_seg
-                on_time += t_seg
+        if t_tank < t_db or t_tank > t_set:
+            if t_tank <= 0.0:
+                rho_w = rho_tbl[0]
+                cp_w = cp_tbl[0]
+            elif t_tank >= 100.0:
+                rho_w = rho_tbl[20]
+                cp_w = cp_tbl[20]
             else:
-                off_time += t_seg
-            t_rem -= t_seg
-            if hit and t_rem > 1.0e-6:
-                heater_on = not heater_on
-                if deadband > 1.0e-6:
-                    t_on_full, _, hit_on = _step_segment_time(
-                        t_cut_in, t_set, True, t_rem
-                    )
-                    t_off_full, _, hit_off = _step_segment_time(
-                        t_set, t_cut_in, False, t_rem
-                    )
-                    t_cyc = t_on_full + t_off_full
-                    if hit_on and hit_off and t_cyc > 1.0e-6 and t_rem >= t_cyc:
-                        n_cyc = int(t_rem // t_cyc)
-                        q_tot_j += n_cyc * cap_max * t_on_full
-                        on_time += n_cyc * t_on_full
-                        off_time += n_cyc * t_off_full
-                        t_rem -= n_cyc * t_cyc
+                pos = t_tank * 0.2
+                idx = int(pos)
+                frac = pos - idx
+                rho_w = rho_tbl[idx] + frac * (rho_tbl[idx + 1] - rho_tbl[idx])
+                cp_w = cp_tbl[idx] + frac * (cp_tbl[idx + 1] - cp_tbl[idx])
+            m_kg = rho_w * tank_vol
+            inv_cp = 1.0 / cp_w
+            inv_m_cp = 1.0 / (m_kg * cp_w)
+            loss_on = ua_on * inv_cp + m_use
+            loss_off = ua_off * inv_cp + m_use
+            m_t_use = m_use * t_use
+            if loss_on != 0.0:
+                a_on = (q_on_heat * inv_cp + ua_on * t_amb * inv_cp + m_t_use) / m_kg
+                b_on = -loss_on / m_kg
+                t_inf_on = -a_on / b_on
+                if t_inf_on == t_db or t_inf_on == t_set:
+                    t_on_full = inf_s
+                else:
+                    q_r = (t_set - t_inf_on) / (t_db - t_inf_on)
+                    t_on_full = _log(q_r) / b_on if q_r > 0.0 else inf_s
+                    if t_on_full < 0.0:
+                        t_on_full = inf_s
+            else:
+                t_inf_on = 0.0
+                a_on = q_on_heat * inv_m_cp
+                b_on = 0.0
+                t_on_full = (t_set - t_db) / a_on if a_on != 0.0 else inf_s
+                if t_on_full < 0.0:
+                    t_on_full = inf_s
+            if loss_off != 0.0:
+                a_off = (
+                    q_off_tank * inv_cp + ua_off * t_amb * inv_cp + m_t_use
+                ) / m_kg
+                b_off = -loss_off / m_kg
+                t_inf_off = -a_off / b_off
+                if t_inf_off == t_set or t_inf_off == t_db:
+                    t_off_full = inf_s
+                else:
+                    q_r = (t_db - t_inf_off) / (t_set - t_inf_off)
+                    t_off_full = _log(q_r) / b_off if q_r > 0.0 else inf_s
+                    if t_off_full < 0.0:
+                        t_off_full = inf_s
+            else:
+                t_inf_off = 0.0
+                a_off = q_off_tank * inv_m_cp
+                b_off = 0.0
+                t_off_full = (t_db - t_set) / a_off if a_off != 0.0 else inf_s
+                if t_off_full < 0.0:
+                    t_off_full = inf_s
+            q_need_on = (
+                m_use * cp_w * (t_set - t_use)
+                + ua_on * (t_set - t_amb)
+                - q_on_tank
+            )
 
-        q_kwh = q_tot_j * J_TO_KWH
-        q_heat_hr[h] = q_kwh
-        rt_frac = on_time / dt
-        off_frac = off_time / dt
-        if q_kwh > 0.0:
-            plr = (q_tot_j / max(on_time, 1.0e-9)) / max(cap_max, 1.0e-9)
-            plf = max(0.1, float(_eval_curve_1d(plf_curve, plr)))
-            _add_fuel(fuel_heater, h, q_kwh / (eff * plf))
-        _add_fuel(fuel_on, h, (p_on_rate / 1000.0) * rt_frac)
-        _add_fuel(fuel_off, h, (p_off_rate / 1000.0) * off_frac)
+        both_finite = (
+            0.0 < t_on_full < inf_s
+            and 0.0 < t_off_full < inf_s
+            and q_need_on < cap_max
+        )
+        can_merge_hour = False
+        if can_fast_merge:
+            if both_finite:
+                if (
+                    (t_on_full + t_off_full) * cyc_margin > sec_in_step
+                    and t_db <= t_tank <= t_set
+                ):
+                    can_merge_hour = True
+            elif (
+                t_on_full >= inf_s
+                or t_off_full >= inf_s
+                or q_need_on >= cap_max
+            ):
+                can_merge_hour = True
 
-    if fuel_heater not in fuel_arrays:
-        fuel_arrays[fuel_heater] = np.zeros(8760, dtype=np.float64)
-    return fuel_arrays, q_heat_hr
+        if (
+            can_fast_merge
+            and both_finite
+            and mode == 1
+            and t_tank == t_db
+            and (t_on_full + t_off_full) * mc_p1 <= sec_in_step
+        ):
+            tot_on = sph * mc_p1 * t_on_full
+            tot_off = sph * mc_p1 * t_off_full
+            e_h_hr = cap_max * tot_on
+            q_heat_list[h] = e_h_hr * inv_3600_kw
+            if e_h_hr > 0.0:
+                fuel_heater_list[h] += e_h_hr * inv_eff * inv_3600_kw
+            if fuel_on_list is not None and tot_on > 0.0:
+                fuel_on_list[h] += p_on_rate * tot_on * inv_3600_kw
+            if fuel_off_list is not None and tot_off > 0.0:
+                fuel_off_list[h] += p_off_rate * tot_off * inv_3600_kw
+            continue
+
+        n_steps = 1 if can_merge_hour else sph
+        step_dur = 3600.0 if can_merge_hour else sec_in_step
+        step_max_cycles = merged_max_cyc if can_merge_hour else max_cycles
+        e_heater_hr_j = 0.0
+        e_fuel_hr_j = 0.0
+        on_time_hr = 0.0
+        off_time_hr = 0.0
+
+        for s_idx in range(n_steps):
+            start_mode = mode
+            start_temp = t_tank
+            t_rem = step_dur
+            cycle_on_count = 0
+            e_heater_j = 0.0
+            e_fuel_step_j = 0.0
+            on_time = 0.0
+            off_time = 0.0
+            hit_max_cycles = False
+
+            while t_rem > 0.0:
+                if mode == 1:
+                    if t_tank > t_set:
+                        mode = 0
+                        continue
+                    if t_tank < t_set:
+                        if is_cycle and t_tank == t_db and q_need_on < cap_max:
+                            t_cyc = t_on_full + t_off_full
+                            if (
+                                0.0 < t_on_full < inf_s
+                                and 0.0 < t_off_full < inf_s
+                                and t_rem >= t_cyc
+                            ):
+                                k_time = int(t_rem // t_cyc)
+                                k_cyc = step_max_cycles - cycle_on_count + 1
+                                k_pairs = k_time if k_time < k_cyc else k_cyc
+                                seg_on = k_pairs * t_on_full
+                                seg_off = k_pairs * t_off_full
+                                e_heater_j += cap_max * seg_on
+                                on_time += seg_on
+                                off_time += seg_off
+                                t_rem -= k_pairs * t_cyc
+                                cycle_on_count += k_pairs
+                                if cycle_on_count > step_max_cycles:
+                                    hit_max_cycles = True
+                                    break
+                                continue
+                        if t_tank == t_db:
+                            t_need = t_on_full
+                        elif loss_on == 0.0:
+                            t_need = (t_set - t_tank) / a_on if a_on != 0.0 else inf_s
+                            if t_need < 0.0:
+                                t_need = inf_s
+                        elif t_inf_on == t_tank or t_inf_on == t_set:
+                            t_need = inf_s
+                        else:
+                            q_r = (t_set - t_inf_on) / (t_tank - t_inf_on)
+                            t_need = _log(q_r) / b_on if q_r > 0.0 else inf_s
+                            if t_need < 0.0:
+                                t_need = inf_s
+                        if t_need > t_rem:
+                            t_need = t_rem
+                            if loss_on == 0.0:
+                                new_t = a_on * t_need + t_tank
+                            else:
+                                new_t = (
+                                    (t_tank - t_inf_on) * _exp(b_on * t_need)
+                                    + t_inf_on
+                                )
+                        else:
+                            new_t = t_set
+                        e_seg = cap_max * t_need
+                        e_heater_j += e_seg
+                        if not is_cycle:
+                            plf = (
+                                max(0.1, float(_eval_curve_1d(plf_curve, 1.0)))
+                                if not no_plf
+                                else 1.0
+                            )
+                            e_fuel_step_j += e_seg * inv_eff / plf
+                        on_time += t_need
+                        t_tank = new_t
+                        t_rem -= t_need
+                    else:
+                        if q_need_on <= 0.0 or q_need_on < cap_min:
+                            mode = 0
+                            continue
+                        if q_need_on <= cap_max:
+                            q_h = q_need_on
+                            new_t = t_set
+                        else:
+                            q_h = cap_max
+                            if loss_on == 0.0:
+                                new_t = a_on * t_rem + t_tank
+                            else:
+                                new_t = (
+                                    (t_tank - t_inf_on) * _exp(b_on * t_rem)
+                                    + t_inf_on
+                                )
+                        e_seg = q_h * t_rem
+                        e_heater_j += e_seg
+                        if not is_cycle:
+                            plr = q_h / cap_max if cap_max > 0.0 else 0.0
+                            plf = (
+                                max(0.1, float(_eval_curve_1d(plf_curve, plr)))
+                                if not no_plf
+                                else 1.0
+                            )
+                            e_fuel_step_j += e_seg * inv_eff / plf
+                        on_time += t_rem
+                        t_tank = new_t
+                        t_rem = 0.0
+                elif mode == 0:
+                    if t_tank < t_db:
+                        mode = 1
+                        cycle_on_count += 1
+                        continue
+                    if t_tank == t_db:
+                        t_need = 0.0
+                    elif t_tank == t_set:
+                        t_need = t_off_full
+                    elif loss_off == 0.0:
+                        t_need = (t_db - t_tank) / a_off if a_off != 0.0 else inf_s
+                        if t_need < 0.0:
+                            t_need = inf_s
+                    elif t_inf_off == t_tank or t_inf_off == t_db:
+                        t_need = inf_s
+                    else:
+                        q_r = (t_db - t_inf_off) / (t_tank - t_inf_off)
+                        t_need = _log(q_r) / b_off if q_r > 0.0 else inf_s
+                        if t_need < 0.0:
+                            t_need = inf_s
+                    if t_need <= t_rem:
+                        t_tank = t_db
+                        mode = 1
+                        cycle_on_count += 1
+                        off_time += t_need
+                        t_rem -= t_need
+                    else:
+                        if loss_off == 0.0:
+                            new_t = a_off * t_rem + t_tank
+                        else:
+                            new_t = (
+                                (t_tank - t_inf_off) * _exp(b_off * t_rem)
+                                + t_inf_off
+                            )
+                        if new_t < t_max:
+                            t_tank = new_t
+                            off_time += t_rem
+                            t_rem = 0.0
+                        else:
+                            if t_tank >= t_max:
+                                t_hit = t_rem
+                            elif loss_off == 0.0:
+                                t_raw = (
+                                    (t_max - t_tank) / a_off
+                                    if a_off != 0.0
+                                    else inf_s
+                                )
+                                t_hit = t_rem if t_raw < 0.0 else min(t_rem, t_raw)
+                            elif t_inf_off == t_tank or t_inf_off == t_max:
+                                t_hit = t_rem
+                            else:
+                                q_r = (t_max - t_inf_off) / (t_tank - t_inf_off)
+                                t_raw = _log(q_r) / b_off if q_r > 0.0 else inf_s
+                                t_hit = (
+                                    t_rem
+                                    if (t_raw < 0.0 or t_raw > t_rem)
+                                    else t_raw
+                                )
+                            t_tank = t_max
+                            mode = 2
+                            off_time += t_hit
+                            t_rem -= t_hit
+                else:
+                    if loss_off == 0.0:
+                        new_t = a_off * t_rem + t_tank
+                    else:
+                        new_t = (
+                            (t_tank - t_inf_off) * _exp(b_off * t_rem)
+                            + t_inf_off
+                        )
+                    if new_t < t_max:
+                        mode = 0
+                        continue
+                    t_tank = t_max
+                    off_time += t_rem
+                    t_rem = 0.0
+
+                if cycle_on_count > step_max_cycles:
+                    hit_max_cycles = True
+                    break
+
+            if is_cycle:
+                if e_heater_j > 0.0:
+                    if no_plf:
+                        e_fuel_one = e_heater_j * inv_eff
+                    else:
+                        rtf = on_time / step_dur
+                        plf = max(0.1, float(_eval_curve_1d(plf_curve, rtf)))
+                        e_fuel_one = e_heater_j * inv_eff / plf
+                else:
+                    e_fuel_one = 0.0
+            else:
+                e_fuel_one = e_fuel_step_j
+
+            if hit_max_cycles and mode == start_mode and t_tank == start_temp:
+                rep = n_steps - s_idx
+                e_heater_hr_j += e_heater_j * rep
+                e_fuel_hr_j += e_fuel_one * rep
+                on_time_hr += on_time * rep
+                off_time_hr += off_time * rep
+                break
+            e_heater_hr_j += e_heater_j
+            e_fuel_hr_j += e_fuel_one
+            on_time_hr += on_time
+            off_time_hr += off_time
+
+        q_heat_list[h] = e_heater_hr_j * inv_3600_kw
+        if e_fuel_hr_j > 0.0:
+            fuel_heater_list[h] += e_fuel_hr_j * inv_3600_kw
+        if fuel_on_list is not None and on_time_hr > 0.0:
+            fuel_on_list[h] += p_on_rate * on_time_hr * inv_3600_kw
+        if fuel_off_list is not None and off_time_hr > 0.0:
+            fuel_off_list[h] += p_off_rate * off_time_hr * inv_3600_kw
+
+    fuel_arrays: dict[str, np.ndarray] = {
+        fuel_heater: np.asarray(fuel_heater_list, dtype=np.float64)
+    }
+    if fuel_on_list is not None:
+        arr_on = np.asarray(fuel_on_list, dtype=np.float64)
+        if fuel_on in fuel_arrays:
+            fuel_arrays[fuel_on] = fuel_arrays[fuel_on] + arr_on
+        else:
+            fuel_arrays[fuel_on] = arr_on
+    if fuel_off_list is not None:
+        arr_off = np.asarray(fuel_off_list, dtype=np.float64)
+        if fuel_off in fuel_arrays:
+            fuel_arrays[fuel_off] = fuel_arrays[fuel_off] + arr_off
+        else:
+            fuel_arrays[fuel_off] = arr_off
+    return fuel_arrays, np.asarray(q_heat_list, dtype=np.float64)
 
 
 def _compute_water_use_district_kwh(
@@ -901,8 +1470,12 @@ def _compute_refrigeration_rack_kwh(
     objects: list[ParsedIdfObject],
     dry_bulb_hr_c: np.ndarray,
     wet_bulb_hr_c: np.ndarray | None,
-    zone_temps_c: dict[str, np.ndarray],
-    zone_rh_pct: dict[str, np.ndarray],
+    zone_temps_index: (
+        tuple[dict[str, np.ndarray], dict[str, np.ndarray], set[str]] | None
+    ),
+    zone_rh_index: (
+        tuple[dict[str, np.ndarray], dict[str, np.ndarray], set[str]] | None
+    ),
     const_scheds: dict[str, float],
     compact_scheds: dict[str, np.ndarray],
     file_scheds: dict[str, ParsedIdfObject],
@@ -915,9 +1488,9 @@ def _compute_refrigeration_rack_kwh(
         return np.zeros(8760, dtype=np.float64)
 
     cases = {
-        _field(o, 0).casefold(): o
+        _field(o, _CASE_IDX["Name"]).casefold(): o
         for o in objects
-        if o.obj_type == "REFRIGERATION:CASE" and _field(o, 0)
+        if o.obj_type == "REFRIGERATION:CASE" and _field(o, _CASE_IDX["Name"])
     }
     lists = {
         _field(o, 0).casefold(): [
@@ -929,25 +1502,62 @@ def _compute_refrigeration_rack_kwh(
     tot_kwh_hr = np.zeros(8760, dtype=np.float64)
 
     for rk in racks:
-        heat_loc = _field(rk, 1, "Outdoors").casefold()
-        cop_des = max(1.0e-6, _float_field(rk, 2, 2.0))
-        cop_curve = curves.get(_field(rk, 3).casefold())
-        cond_fan_w = max(0.0, _float_field(rk, 4, 250.0))
-        cond_fan_curve = curves.get(_field(rk, 5).casefold())
-        cond_type = _field(rk, 6, "AirCooled").casefold()
-        evap_eff = _float_field(rk, 16, 0.9)
-        list_name = _field(rk, 24).casefold()
+        heat_loc = _field(
+            rk, _RACK_IDX["Heat Rejection Location"], "Outdoors"
+        ).casefold()
+        cop_des = max(
+            1.0e-6, _float_field(rk, _RACK_IDX["Design Compressor Rack COP"], 2.0)
+        )
+        cop_curve = curves.get(
+            _field(
+                rk,
+                _RACK_IDX["Compressor Rack COP Function of Temperature Curve Name"],
+            ).casefold()
+        )
+        cond_fan_w = max(
+            0.0, _float_field(rk, _RACK_IDX["Design Condenser Fan Power"], 250.0)
+        )
+        cond_fan_curve = curves.get(
+            _field(
+                rk,
+                _RACK_IDX["Condenser Fan Power Function of Temperature Curve Name"],
+            ).casefold()
+        )
+        cond_type = _field(rk, _RACK_IDX["Condenser Type"], "AirCooled").casefold()
+        evap_sched_name = _field(
+            rk, _RACK_IDX["Evaporative Condenser Availability Schedule Name"]
+        )
+        evap_sched = _resolve_hourly_schedule(
+            evap_sched_name,
+            const_scheds,
+            compact_scheds,
+            file_scheds,
+            search_dirs,
+            1.0,
+        )
+        evap_eff = _float_field(
+            rk, _RACK_IDX["Evaporative Condenser Effectiveness"], 0.9
+        )
+        list_key = "Refrigeration Case Name or WalkIn Name or CaseAndWalkInList Name"
+        list_name = _field(rk, _RACK_IDX[list_key]).casefold()
         case_keys = lists.get(list_name, [list_name] if list_name in cases else [])
-
         if heat_loc == "zone":
-            zkey = _field(rk, 23).casefold()
-            t_cond = zone_temps_c.get(
-                zkey, np.full(8760, DEFAULT_ZONE_AMBIENT_C, dtype=np.float64)
+            evap_avail = np.zeros(8760, dtype=bool)
+            t_cond = _lookup_zone_series(
+                zone_temps_index,
+                _field(rk, _RACK_IDX["Heat Rejection Zone Name"]),
+                default_val=DEFAULT_ZONE_AMBIENT_C,
+                label="zone_temps_c",
             )
-        elif cond_type == "evaporativelycooled" and wet_bulb_hr_c is not None:
-            t_cond = wet_bulb_hr_c + (1.0 - evap_eff) * (dry_bulb_hr_c - wet_bulb_hr_c)
         else:
-            t_cond = dry_bulb_hr_c
+            evap_avail = (evap_sched > 0.0) & (dry_bulb_hr_c >= EVAP_COND_CUTOUT_TDB_C)
+            if cond_type == "evaporativelycooled" and wet_bulb_hr_c is not None:
+                t_eff = wet_bulb_hr_c + (1.0 - evap_eff) * (
+                    dry_bulb_hr_c - wet_bulb_hr_c
+                )
+                t_cond = np.where(evap_avail, t_eff, dry_bulb_hr_c)
+            else:
+                t_cond = dry_bulb_hr_c
 
         cop_op = np.maximum(1.0e-6, cop_des * _eval_curve_1d(cop_curve, t_cond))
         q_evap_hr = np.zeros(8760, dtype=np.float64)
@@ -957,53 +1567,85 @@ def _compute_refrigeration_rack_kwh(
             ca = cases.get(ck)
             if ca is None:
                 continue
-            zkey = _field(ca, 2).casefold()
-            t_zone = zone_temps_c.get(
-                zkey, np.full(8760, DEFAULT_ZONE_AMBIENT_C, dtype=np.float64)
+            raw_zname = _field(ca, _CASE_IDX["Zone Name"])
+            t_zone = _lookup_zone_series(
+                zone_temps_index,
+                raw_zname,
+                default_val=DEFAULT_ZONE_AMBIENT_C,
+                label="zone_temps_c",
             )
-            rh_zone = zone_rh_pct.get(
-                zkey, np.full(8760, DEFAULT_ZONE_RH_PCT, dtype=np.float64)
+            rh_zone = _lookup_zone_series(
+                zone_rh_index,
+                raw_zname,
+                default_val=DEFAULT_ZONE_RH_PCT,
+                label="zone_rh_pct",
             )
-            t_amb_r = _float_field(ca, 3, 23.9)
-            rh_r = _float_field(ca, 4, 55.0)
-            q_tot_r = _float_field(ca, 5, 0.0)
-            lhr_r = _float_field(ca, 6, 0.0)
-            rtf_r = _float_field(ca, 7, 0.85)
-            length = max(0.0, _float_field(ca, 8, 0.0))
-            t_case = _float_field(ca, 9, 0.0)
+            t_amb_r = _float_field(ca, _CASE_IDX["Rated Ambient Temperature"], 23.9)
+            rh_r = _float_field(ca, _CASE_IDX["Rated Ambient Relative Humidity"], 55.0)
+            q_tot_r = _float_field(
+                ca, _CASE_IDX["Rated Total Cooling Capacity per Unit Length"], 0.0
+            )
+            lhr_r = _float_field(ca, _CASE_IDX["Rated Latent Heat Ratio"], 0.0)
+            rtf_r = _float_field(ca, _CASE_IDX["Rated Runtime Fraction"], 0.85)
+            length = max(0.0, _float_field(ca, _CASE_IDX["Case Length"], 0.0))
+            t_case = _float_field(ca, _CASE_IDX["Case Operating Temperature"], 0.0)
             q_rated_sum += q_tot_r * length
 
-            lat_type = _field(ca, 10, "CaseTemperatureMethod").casefold()
-            lat_curve = curves.get(_field(ca, 11).casefold())
-            f_fan_std = _float_field(ca, 12, 0.0)
-            f_fan_op = _float_field(ca, 13, f_fan_std)
-            f_lt_std = _float_field(ca, 14, 0.0)
-            f_lt_inst = _float_field(ca, 15, f_lt_std)
+            lat_type = _field(
+                ca, _CASE_IDX["Latent Case Credit Curve Type"], "CaseTemperatureMethod"
+            ).casefold()
+            lat_curve = curves.get(
+                _field(ca, _CASE_IDX["Latent Case Credit Curve Name"]).casefold()
+            )
+            f_fan_std = _float_field(
+                ca, _CASE_IDX["Standard Case Fan Power per Unit Length"], 0.0
+            )
+            f_fan_op = _float_field(
+                ca, _CASE_IDX["Operating Case Fan Power per Unit Length"], f_fan_std
+            )
+            f_lt_std = _float_field(
+                ca, _CASE_IDX["Standard Case Lighting Power per Unit Length"], 0.0
+            )
+            f_lt_inst = _float_field(
+                ca, _CASE_IDX["Installed Case Lighting Power per Unit Length"], f_lt_std
+            )
             lt_sched = _resolve_hourly_schedule(
-                _field(ca, 16),
+                _field(ca, _CASE_IDX["Case Lighting Schedule Name"]),
                 const_scheds,
                 compact_scheds,
                 file_scheds,
                 search_dirs,
                 1.0,
             )
-            f_l = _float_field(ca, 17, 1.0)
-            p_as_nom = _float_field(ca, 18, 0.0)
-            f_as = _float_field(ca, 19, 0.0)
-            as_ctrl = _field(ca, 20, "None").casefold()
-            rh_min = _float_field(ca, 21, -10.0)
-            h_case = max(1.0e-6, _float_field(ca, 22, 1.5))
-            p_def_nom = _float_field(ca, 24, 0.0)
-            def_type = _field(ca, 25, "OffCycle").casefold()
+            f_l = _float_field(
+                ca, _CASE_IDX["Fraction of Lighting Energy to Case"], 1.0
+            )
+            p_as_nom = _float_field(
+                ca, _CASE_IDX["Case Anti-Sweat Heater Power per Unit Length"], 0.0
+            )
+            f_as = _float_field(
+                ca, _CASE_IDX["Fraction of Anti-Sweat Heater Energy to Case"], 0.0
+            )
+            as_ctrl = _field(
+                ca, _CASE_IDX["Anti-Sweat Heater Control Type"], "None"
+            ).casefold()
+            rh_min = _float_field(
+                ca, _CASE_IDX["Humidity at Zero Anti-Sweat Heater Energy"], -10.0
+            )
+            h_case = max(1.0e-6, _float_field(ca, _CASE_IDX["Case Height"], 1.5))
+            p_def_nom = _float_field(
+                ca, _CASE_IDX["Case Defrost Power per Unit Length"], 0.0
+            )
+            def_type = _field(ca, _CASE_IDX["Case Defrost Type"], "OffCycle").casefold()
             def_sched = _resolve_hourly_schedule(
-                _field(ca, 26),
+                _field(ca, _CASE_IDX["Case Defrost Schedule Name"]),
                 const_scheds,
                 compact_scheds,
                 file_scheds,
                 search_dirs,
                 0.0,
             )
-            drip_name = _field(ca, 27)
+            drip_name = _field(ca, _CASE_IDX["Case Defrost Drip-Down Schedule Name"])
             drip_sched = (
                 _resolve_hourly_schedule(
                     drip_name,
@@ -1016,10 +1658,14 @@ def _compute_refrigeration_rack_kwh(
                 if drip_name
                 else def_sched
             )
-            def_corr_type = _field(ca, 28, "None").casefold()
-            def_corr_curve = curves.get(_field(ca, 29).casefold())
+            def_corr_type = _field(
+                ca, _CASE_IDX["Defrost Energy Correction Curve Type"], "None"
+            ).casefold()
+            def_corr_curve = curves.get(
+                _field(ca, _CASE_IDX["Defrost Energy Correction Curve Name"]).casefold()
+            )
             cc_sched = _resolve_hourly_schedule(
-                _field(ca, 33),
+                _field(ca, _CASE_IDX["Case Credit Fraction Schedule Name"]),
                 const_scheds,
                 compact_scheds,
                 file_scheds,
@@ -1150,9 +1796,16 @@ def _compute_refrigeration_rack_kwh(
             cond_fan_kwh_hr = np.zeros(8760, dtype=np.float64)
 
         if cond_type == "evaporativelycooled":
-            evap_pump_kwh_hr = np.full(
-                8760, (EVAP_COND_PUMP_W_PER_W * q_rated_sum) / 1000.0, dtype=np.float64
+            pump_raw = _field(
+                rk, _RACK_IDX["Design Evaporative Condenser Water Pump Power"]
             )
+            if pump_raw.casefold() == "autocalculate":
+                evap_pump_w = EVAP_COND_PUMP_W_PER_W * q_rated_sum
+            elif pump_raw:
+                evap_pump_w = max(0.0, _to_float(pump_raw, 0.0))
+            else:
+                evap_pump_w = DEFAULT_EVAP_COND_PUMP_W
+            evap_pump_kwh_hr = np.where(evap_avail, evap_pump_w / 1000.0, 0.0)
         else:
             evap_pump_kwh_hr = np.zeros(8760, dtype=np.float64)
 
@@ -1185,14 +1838,8 @@ def compute_other_energy(
             else (wb if wb.size == 8760 else np.resize(wb, 8760))
         )
 
-    z_temps_norm = {
-        k.casefold(): np.asarray(v, dtype=np.float64)
-        for k, v in (zone_temps_c or {}).items()
-    }
-    z_rh_norm = {
-        k.casefold(): np.asarray(v, dtype=np.float64)
-        for k, v in (zone_rh_pct or {}).items()
-    }
+    z_temps_index = _normalize_zone_series_map(zone_temps_c)
+    z_rh_index = _normalize_zone_series_map(zone_rh_pct)
     _, zone_areas, zone_mult, zone_lists, zone_people = _resolve_zone_structures(
         objects
     )
@@ -1200,6 +1847,7 @@ def compute_other_energy(
     tm_c = compute_water_mains_temp_c(
         dry_bulb_hr, objects, const_scheds, compact_scheds, file_scheds, dirs
     )
+    idf_sph = _parse_steps_per_hour(objects)
 
     dhw_elec_hr = np.zeros(8760, dtype=np.float64)
     dhw_gas_hr = np.zeros(8760, dtype=np.float64)
@@ -1210,12 +1858,13 @@ def compute_other_energy(
             wh,
             tm_c,
             dry_bulb_hr,
-            z_temps_norm,
+            z_temps_index,
             const_scheds,
             compact_scheds,
             file_scheds,
             curves,
             dirs,
+            steps_per_hour=idf_sph,
         )
         for fname, arr in fuels_hr.items():
             kwh = float(np.sum(arr))
@@ -1315,8 +1964,8 @@ def compute_other_energy(
         objects,
         dry_bulb_hr,
         wet_bulb_hr,
-        z_temps_norm,
-        z_rh_norm,
+        z_temps_index,
+        z_rh_index,
         const_scheds,
         compact_scheds,
         file_scheds,
@@ -1504,15 +2153,23 @@ def score_physics_against_key(
 
     pred = pred_df.copy()
     key = key_df.copy()
+    pred["cell"] = pred["cell"].astype(str)
+    pred["stem"] = pred["stem"].astype(str)
+    key["cell"] = key["cell"].astype(str)
+    key["stem"] = key["stem"].astype(str)
+
+    raw_pred_pairs = set(zip(pred["cell"], pred["stem"]))
+    key_pairs = sorted(set(zip(key["cell"], key["stem"])))
+    missing_pairs = [pair for pair in key_pairs if pair not in raw_pred_pairs]
+    missing_stems = sorted({stem for _, stem in missing_pairs})
+    missing_cases = [f"{cell}:{stem}" for cell, stem in missing_pairs]
+
     not_covered: set[str] = set()
     if "hvac_covered" in pred.columns:
         flags = pred["hvac_covered"].astype(str).str.casefold()
         not_covered = set(pred.loc[flags != "true", "stem"].astype(str))
         pred = pred[~pred["stem"].astype(str).isin(not_covered)]
-    pred["cell"] = pred["cell"].astype(str)
-    pred["stem"] = pred["stem"].astype(str)
-    key["cell"] = key["cell"].astype(str)
-    key["stem"] = key["stem"].astype(str)
+    not_covered_stems = sorted(not_covered)
 
     if "system_type" not in pred.columns:
         pred["system_type"] = "Unknown"
@@ -1696,14 +2353,22 @@ def score_physics_against_key(
             )
 
     overall_pass = (
-        all(pooled[u]["passed"] for u in T27_END_USES)
+        len(missing_pairs) == 0
+        and len(not_covered_stems) == 0
+        and all(pooled[u]["passed"] for u in T27_END_USES)
         and all(r["passed"] for r in by_building_type)
         and all(r["passed"] for r in by_system_type)
         and median_passed
         and all(s["passed"] for s in savings)
     )
     return {
-        "n_not_covered_buildings": len(not_covered),
+        "n_key_cases": len(key_pairs),
+        "n_missing_cases": len(missing_pairs),
+        "n_missing_buildings": len(missing_stems),
+        "missing_cases": missing_cases,
+        "missing_stems": missing_stems,
+        "n_not_covered_buildings": len(not_covered_stems),
+        "not_covered_stems": not_covered_stems,
         "n_matched_cases": int(len(joined)),
         "n_eval_buildings": int(len(eval_rows)),
         "pooled": pooled,
@@ -1725,10 +2390,19 @@ def format_t27_table(score: dict[str, Any]) -> str:
         f"| eval_buildings={score['n_eval_buildings']} "
         f"| overall={'PASS' if score['overall_pass'] else 'FAIL'}"
     )
-    if score.get("n_not_covered_buildings"):
+    if score.get("n_missing_cases"):
         lines.append(
-            f"Not covered (no simulated HVAC system), left out: "
-            f"{score['n_not_covered_buildings']} buildings"
+            f"Missing from predictions (FAIL): "
+            f"{score['n_missing_cases']} cases, "
+            f"{score['n_missing_buildings']} buildings: "
+            f"{', '.join(score['missing_stems'])}"
+        )
+    if score.get("n_not_covered_buildings"):
+        stems = score.get("not_covered_stems", [])
+        detail = f": {', '.join(stems)}" if stems else ""
+        lines.append(
+            f"Not covered (no simulated HVAC system), FAIL: "
+            f"{score['n_not_covered_buildings']} buildings{detail}"
         )
     lines.append("")
     lines.append("1. Pooled EUI (kWh/m2)")

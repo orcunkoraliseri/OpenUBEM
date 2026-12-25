@@ -251,7 +251,7 @@ def size_ptac_zone(spec: dict, design: dict) -> dict:
     t_in, w_in = design["cool_t_in"], design["cool_w_in"]
     w_sup = min(w_in, spec["supply_w"])
     t_sup = spec["supply_t"] - fan_power / (rho * flow * cp_air(w_in))
-    load = rho * flow * (enthalpy(t_in, w_in) - enthalpy(t_sup, w_sup)) + fan_power
+    load = rho * flow * (enthalpy(t_in, w_in) - enthalpy(t_sup, w_sup))
     cool_cap = load / cool_cap_ft(wet_bulb(t_in, w_in, p), design["cool_out_t"])
     cool_cap = clip(cool_cap, flow / FLOW_CAP_MAX, flow / FLOW_CAP_MIN)
     shr = rated_shr(flow, cool_cap, RATED_PRESSURE)
@@ -508,7 +508,24 @@ def coefficients(f: list[str], count: int) -> list[float]:
     return [float(v) for v in f[1 : 1 + count]]
 
 
-def read_wshp(expanded_idf: str) -> tuple[dict, list[str]]:
+def _schedule_scalar(objects: list[list[str]], name: str) -> float:
+    key = name.strip().lower()
+    for obj in objects:
+        kind = obj[0].lower()
+        if len(obj) < 3 or obj[1].strip().lower() != key:
+            continue
+        if kind == "schedule:constant":
+            return float(obj[3])
+        if kind == "schedule:compact":
+            for field in reversed(obj[3:]):
+                try:
+                    return float(field)
+                except ValueError:
+                    continue
+    return float(name.split()[-1])
+
+
+def read_wshp(expanded_idf: str, elevation: float = 0.0) -> tuple[dict, list[str]]:
     objects = read_objects(expanded_idf)
     units = by_name(objects, "ZoneHVAC:WaterToAirHeatPump")
     fans = by_name(objects, "Fan:OnOff")
@@ -526,8 +543,8 @@ def read_wshp(expanded_idf: str) -> tuple[dict, list[str]]:
     boiler = next(o[1:] for o in objects if o[0].lower() == "boiler:hotwater")
     setpoint = next(o[1:] for o in objects if o[0].lower() == "setpointmanager:scheduled:dualsetpoint")
     sizing = next(o[1:] for o in objects if o[0].lower() == "sizing:zone")
-    high = float(setpoint[2].split()[-1])
-    low = float(setpoint[3].split()[-1])
+    high = _schedule_scalar(objects, setpoint[2])
+    low = _schedule_scalar(objects, setpoint[3])
     spec = {
         "fan_eff": float(fan[2]),
         "fan_dp": float(fan[3]),
@@ -556,13 +573,13 @@ def read_wshp(expanded_idf: str) -> tuple[dict, list[str]]:
         "supply_t": float(sizing[2]),
         "supply_w": float(sizing[7]),
         "heat_supply_t": float(sizing[5]),
-        "std_baro": 101325.0,
+        "std_baro": std_pressure(elevation),
     }
     return spec, [u[0] for u in units.values()]
 
 
 KIND_CODES = {"wshp": 6, "fancoil": 7, "ptac": 8}
-VALIDATED_KINDS = ("wshp",)
+VALIDATED_KINDS = ("wshp", "fancoil", "ptac")
 ZONE_TEMPLATE_KINDS = {
     "HVACTEMPLATE:ZONE:WATERTOAIRHEATPUMP": "wshp",
     "HVACTEMPLATE:ZONE:FANCOIL": "fancoil",
@@ -693,8 +710,16 @@ def size_units(kind: str, spec: dict, records: list[dict], elevation: float) -> 
         if r["supply_max"] is not None:
             flow_c = flow_h = r["supply_max"]
         else:
-            flow_c = design_flow(cool[0] * r["sf_cool"], cool[1], r["t_cool"], rho)
-            flow_h = design_flow(heat[0] * r["sf_heat"], heat[1], r["t_heat"], rho)
+            flow_c = (
+                r["cool_flow"] * r["sf_cool"]
+                if r.get("cool_flow", 0.0) > 0.0
+                else design_flow(cool[0] * r["sf_cool"], cool[1], r["t_cool"], rho)
+            )
+            flow_h = (
+                r["heat_flow"] * r["sf_heat"]
+                if r.get("heat_flow", 0.0) > 0.0
+                else design_flow(heat[0] * r["sf_heat"], heat[1], r["t_heat"], rho)
+            )
         if not max(flow_c, flow_h) > 0.0:
             raise ValueError("Zone unit: design loads are zero, cannot size it")
         oa = r["v_oa"]
@@ -720,7 +745,7 @@ def size_units(kind: str, spec: dict, records: list[dict], elevation: float) -> 
         lead = [
             loop["flow"], loop["pump_power"], spec["pump_motor_eff"], loop["boiler_cap"],
             spec["loop_min_t"], spec["loop_max_t"], spec["boiler_eff"], *spec["boiler_curve"],
-            spec["std_baro"], spec["max_cycles"], spec["tau"], spec["on_fraction"],
+            p_std, spec["max_cycles"], spec["tau"], spec["on_fraction"],
             spec["backup_max_t_out"], spec["loop_start_t"], *spec["cool_cap"], *spec["cool_sens"],
             *spec["cool_pow"], *spec["heat_cap"], *spec["heat_pow"],
         ]

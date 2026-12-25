@@ -171,7 +171,7 @@ def test_zone_step_matches_python_terminal(kernel):
     for i in range(400):
         reverse = i % 2
         header = np.zeros(32, dtype=np.float32)
-        header[2], header[3], header[5], header[8] = 0.4, 0.3, 50.0, reverse
+        header[2], header[3], header[5], header[6], header[8] = 0.4, 0.3, 50.0, -1.0, reverse
         t_sup, w_sup = float(rng.uniform(12.8, 18.0)), float(rng.uniform(0.005, 0.009))
         coeff, rhs = float(rng.uniform(100.0, 600.0)), None
         rhs = coeff * float(rng.uniform(12.0, 32.0))

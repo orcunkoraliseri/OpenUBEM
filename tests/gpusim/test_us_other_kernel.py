@@ -202,7 +202,7 @@ def _idf(kind, plant_types):
 
 
 def test_only_validated_types_are_reported_as_covered():
-    assert other.VALIDATED_KINDS == ("wshp",)
+    assert other.VALIDATED_KINDS == ("wshp", "fancoil", "ptac")
     assert _covered_unit_zones(_idf("WaterToAirHeatPump", other.PLANT_TYPES["wshp"])) == {"z"}
-    assert not _covered_unit_zones(_idf("FanCoil", other.PLANT_TYPES["fancoil"]))
-    assert not _covered_unit_zones(_idf("PTAC", ()))
+    assert _covered_unit_zones(_idf("FanCoil", other.PLANT_TYPES["fancoil"])) == {"z"}
+    assert _covered_unit_zones(_idf("PTAC", ())) == {"z"}

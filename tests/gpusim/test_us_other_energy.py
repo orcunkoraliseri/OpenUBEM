@@ -116,7 +116,8 @@ def test_exterior_lights_equipment_lifts_cooking_and_refrig() -> None:
     Refrigeration:Case,
       Case1, , Z1, 23.9, 55.0, 1000.0, 0.2, 0.85, 2.0, -2.0,
       CaseTemperatureMethod, LatCurve, 50.0, 50.0, 100.0, 100.0, AlwaysOn, 1.0,
-      0.0, 0.0, None, , , , 0.0, OffCycle;
+      100.0, 20.0, Constant, -10.0, 1.5, 0.2, 0.0, OffCycle,
+      , , None, , 0.0, , HalfOn, -10.0;
     Refrigeration:CaseAndWalkInList, List1, Case1;
     Refrigeration:CompressorRack,
       Rack1, Outdoors, 2.0, RackCOP, 200.0, , AirCooled,
@@ -133,7 +134,19 @@ def test_exterior_lights_equipment_lifts_cooking_and_refrig() -> None:
     assert res.cooking_gas_kwh == pytest.approx(1.0 * 8760.0)
     assert res.exterior_lighting_elec_kwh == pytest.approx(0.4 * 4380.0)
     assert res.exterior_equipment_gas_kwh == pytest.approx(0.1 * 8760.0)
-    assert res.refrigeration_rack_elec_kwh > 0.0
+    p_fan = 100.0
+    p_lt = 200.0
+    p_as = 200.0
+    f_as = 0.2
+    cc_sched = 0.5
+    q_lat = 1000.0 * 0.2 * 0.85 * cc_sched * 2.0
+    q_ccsens_r = (1000.0 * 0.85 * 0.8 - 100.0 - 100.0 * f_as - 50.0) * 2.0
+    q_ccsens = q_ccsens_r * ((22.0 - (-2.0)) / (23.9 - (-2.0))) * cc_sched
+    q_evap = max(0.0, q_ccsens + q_lat + p_fan + p_lt + p_as * f_as)
+    expected_refrig_kwh = ((p_fan + p_lt + p_as + 200.0) + q_evap / 2.0) * 8.76
+    assert res.refrigeration_rack_elec_kwh == pytest.approx(
+        expected_refrig_kwh, rel=1e-6
+    )
     assert res.heat_rejection_elec_kwh == 0.0
 
 
@@ -486,7 +499,7 @@ def test_check_physics_heldout_requires_final_and_cli_pred_csv(
 
 
 def test_zone_hourly_temps_averages_subhourly_without_truncation() -> None:
-    """Verify 52,560-step zone temps average across all 8,760 hours even if sph=1."""
+    """Verify 52,560-step prefixed zone temps average and couple into DHW."""
     n_hrs = 8760
     sph = 6
     sub_offsets = np.arange(sph, dtype=np.float32) * np.float32(0.1)
@@ -497,11 +510,106 @@ def test_zone_hourly_temps_averages_subhourly_without_truncation() -> None:
         sub_offsets, n_hrs // 2
     )
     temps = np.concatenate([winter, summer]).reshape(1, n_hrs * sph)
-    fake_res = SimpleNamespace(zone_names=["Z1"], zone_mean_air_temp_c=temps)
+    fake_res = SimpleNamespace(zone_names=["bldg_0::Z1"], zone_mean_air_temp_c=temps)
 
     for passed_sph in (6, 1):
         out = us_gpusim_runner._zone_hourly_temps(fake_res, 0, 1, passed_sph)
-        arr = out["Z1"]
+        arr = out["bldg_0::Z1"]
         assert arr.shape == (n_hrs,)
         assert np.allclose(arr[: n_hrs // 2], 18.25, atol=1.0e-5)
         assert np.allclose(arr[n_hrs // 2 :], 26.25, atol=1.0e-5)
+
+    idf = (
+        "Zone, Z1, 0, 0, 0, 0, 1, 1, 3.0, 100.0, 300.0;\n"
+        "Schedule:Constant, TSet, Temperature, 60;\n"
+        "Schedule:Constant, DrawFrac, Fraction, 0.2;\n"
+        "Schedule:Constant, MainsT, Temperature, 10;\n"
+        "Site:WaterMainsTemperature, Schedule, MainsT;\n"
+        "WaterHeater:Mixed, WH1, 0.2, TSet, 0.0, 82.22, Cycle, 50000, 0, 0, 0, "
+        "Electricity, 1.0, , 0, Electricity, 0, 0, Electricity, 0, "
+        "Zone, , Z1, , 10.0, 1.0, 10.0, 1.0, 0.0001, DrawFrac;\n"
+    )
+    weather = _synthetic_weather(15.0)
+    out = us_gpusim_runner._zone_hourly_temps(fake_res, 0, 1, 6)
+    res_pref = compute_other_energy(idf, weather, zone_temps_c=out)
+    res_bare = compute_other_energy(
+        idf, weather, zone_temps_c={"Z1": out["bldg_0::Z1"]}
+    )
+    assert res_pref.dhw_elec_kwh == pytest.approx(res_bare.dhw_elec_kwh)
+    with pytest.raises(ValueError, match="Z1"):
+        compute_other_energy(
+            idf, weather, zone_temps_c={"bldg_0::OTHER": out["bldg_0::Z1"]}
+        )
+
+
+def test_water_heater_zero_deadband_defaults_to_half_degree_c() -> None:
+    """Verify deadband <= 0.0001 defaults to 0.5 C per WaterThermalTanks.cc:2374."""
+    def _idf(db_val: str) -> str:
+        return (
+            "Timestep, 6;\n"
+            "Zone, Z1, 0, 0, 0, 0, 1, 1, 3.0, 150, 50;\n"
+            "Schedule:Constant, TSet, Temperature, 60;\n"
+            "Schedule:Constant, DrawFrac, Fraction, 0.0;\n"
+            "Schedule:Constant, MainsT, Temperature, 10;\n"
+            "Schedule:Constant, AmbT, Temperature, 20;\n"
+            "Site:WaterMainsTemperature, Schedule, MainsT;\n"
+            "WaterHeater:Mixed, WH1, 0.3785, TSet, "
+            f"{db_val}, 82.22, Cycle, 1000, 0, 0, 0, "
+            "NaturalGas, 0.808, , 0, NaturalGas, 0, 0, NaturalGas, 0, "
+            "Schedule, AmbT, , , 7.56, 1.0, 7.56, 1.0, 0.00001, DrawFrac;\n"
+        )
+
+    weather = _synthetic_weather(15.0)
+    res_zero = compute_other_energy(_idf("0.0"), weather)
+    res_tiny = compute_other_energy(_idf("0.0001"), weather)
+    res_half = compute_other_energy(_idf("0.5"), weather)
+    res_above = compute_other_energy(_idf("0.000101"), weather)
+
+    assert res_zero.dhw_gas_kwh == pytest.approx(res_half.dhw_gas_kwh, rel=1.0e-9)
+    assert res_tiny.dhw_gas_kwh == pytest.approx(res_half.dhw_gas_kwh, rel=1.0e-9)
+    q_ss_kwh = 7.56 * (60.0 - 20.0) * 8760.0 / 1000.0 / 0.808
+    assert res_zero.dhw_gas_kwh < q_ss_kwh - 10.0
+    assert res_above.dhw_gas_kwh < res_half.dhw_gas_kwh - 10.0
+
+
+def test_water_heater_cycle_max_cycles_cap_and_timestep() -> None:
+    """Verify MaxCycles early break and IDF Timestep per WaterThermalTanks.cc:6910."""
+    def _idf(sph: int) -> str:
+        return (
+            f"Timestep, {sph};\n"
+            "Zone, Z1, 0, 0, 0, 0, 1, 1, 3.0, 150, 50;\n"
+            "Schedule:Constant, TSet, Temperature, 60;\n"
+            "Schedule:Constant, DrawFrac, Fraction, 0.5;\n"
+            "Schedule:Constant, MainsT, Temperature, 10;\n"
+            "Schedule:Constant, AmbT, Temperature, 22;\n"
+            "Site:WaterMainsTemperature, Schedule, MainsT;\n"
+            "WaterHeater:Mixed, WH1, 0.3785, TSet, 0, , Cycle, 10792201, , 0, 0, "
+            "NaturalGas, 0.808, , 0, NaturalGas, 0, 0, NaturalGas, 0, "
+            "Schedule, AmbT, , , 7.56, 1.0, 7.56, 1.0, 0.03125, DrawFrac;\n"
+        )
+
+    weather = _synthetic_weather(15.0)
+    rho_db = 985.7 + 0.9 * (983.2 - 985.7)
+    cp_db = 4183.0 + 0.9 * (4185.0 - 4183.0)
+    m_kg = rho_db * 0.3785
+    m_use = 0.03125 * 0.5 * 999.9
+    ua = 7.56
+    q_max = 10792201.0
+    eff = 0.808
+    a_on = (q_max / cp_db + ua * 22.0 / cp_db + m_use * 10.0) / m_kg
+    b_on = -(ua / cp_db + m_use) / m_kg
+    t_inf = -a_on / b_on
+    t_on = math.log((60.0 - t_inf) / (59.5 - t_inf)) / b_on
+
+    for sph in (6, 10):
+        max_cyc = int(3600.0 / sph)
+        total_legs = (
+            max_cyc + (sph - 1) * (max_cyc + 1) + 8759 * sph * (max_cyc + 1)
+        )
+        expected_gas_kwh = total_legs * q_max * t_on / eff / 3_600_000.0
+        res = compute_other_energy(_idf(sph), weather)
+        assert res.dhw_gas_kwh == pytest.approx(expected_gas_kwh, rel=1.0e-6)
+        un_capped_kwh = (
+            (m_use * cp_db * 50.0 + ua * 38.0) * 8760.0 / 1000.0 / eff
+        )
+        assert res.dhw_gas_kwh < 0.8 * un_capped_kwh

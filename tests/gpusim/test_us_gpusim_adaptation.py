@@ -164,12 +164,24 @@ def test_run_general_host_real_nyc_buildings() -> None:
 
 
 def test_retrofit_measures_reduce_loads_on_adapted_idf() -> None:
-    """Verify lighting_led and infiltration_airtightness reduce energy on host run."""
+    """Verify lighting_led and infiltration_airtightness each work on adapted IDFs."""
     if not NYC_EPW.is_file():
         pytest.skip(f"Missing NYC EPW {NYC_EPW}")
-    samples = _sample_pilot_idfs("nyc_centre", limit=1)
-    adapted, _ = adapt_us_idf_for_gpusim(samples[0][1])
+    samples = _sample_pilot_idfs("nyc_centre", limit=10)
     specs = load_measures()
+
+    adapted = ""
+    mod_infil = ""
+    for _, raw in samples:
+        cand, _ = adapt_us_idf_for_gpusim(raw)
+        patched, chg = apply_retrofit_measures_to_idf_text(
+            cand, ("infiltration_airtightness",), "SmallOffice", specs
+        )
+        if chg:
+            adapted = cand
+            mod_infil = patched
+            break
+    assert adapted, "Expected at least one nyc_centre sample tightened by infiltration"
 
     mod_text, changed = apply_retrofit_measures_to_idf_text(
         adapted,
@@ -183,20 +195,38 @@ def test_retrofit_measures_reduce_loads_on_adapted_idf() -> None:
     c_base = _compile_one_general_building(
         adapted, "base", [REPO_ROOT], weather, compute_shading=False
     )
+    c_infil = _compile_one_general_building(
+        mod_infil, "infil", [REPO_ROOT], weather, compute_shading=False
+    )
     c_mod = _compile_one_general_building(
         mod_text, "mod", [REPO_ROOT], weather, compute_shading=False
     )
-    site_weathers, site_idx = deduplicate_weather(weather, 2)
-    batch = pack_compiled_general_buildings([c_base, c_mod], site_idx)
+    site_weathers, site_idx = deduplicate_weather(weather, 3)
+    batch = pack_compiled_general_buildings([c_base, c_infil, c_mod], site_idx)
     res = run_general_host(batch, site_weathers, max_workers=2)
 
+    infil_flow = np.array(
+        [
+            float(
+                np.sum(
+                    batch.zone_vent_flow_hr[
+                        batch.zone_offset[i] : batch.zone_offset[i + 1]
+                    ]
+                )
+            )
+            for i in range(len(batch.zone_offset) - 1)
+        ]
+    )
+    assert infil_flow[1] < infil_flow[0]
+
     assert batch.bldg_lights_w_hr is not None
-    assert float(np.sum(batch.bldg_lights_w_hr[1])) < float(
+    assert float(np.sum(batch.bldg_lights_w_hr[2])) < float(
         np.sum(batch.bldg_lights_w_hr[0])
     )
     assert res.annual_cooling_kwh is not None
-    assert float(res.annual_cooling_kwh[1]) <= float(res.annual_cooling_kwh[0])
+    assert float(res.annual_cooling_kwh[2]) <= float(res.annual_cooling_kwh[0])
     assert float(res.annual_heating_kwh[1]) != float(res.annual_heating_kwh[0])
+    assert float(res.annual_heating_kwh[2]) != float(res.annual_heating_kwh[0])
 
 
 def test_us_adapter_strips_hvac_curve_objects() -> None:
@@ -228,7 +258,8 @@ def test_retrofit_patch_matches_full_recompile() -> None:
     if not epw_path.is_file():
         pytest.skip("NYC EPW not found locally")
 
-    samples = _sample_pilot_idfs("nyc_centre", limit=4)
+    pool = _sample_pilot_idfs("nyc_centre", limit=6)
+    samples = pool[:2] + pool[4:6] if len(pool) >= 6 else pool
     if len(samples) < 2:
         pytest.skip("nyc_centre Step-3 IDF archive not available")
 
@@ -268,6 +299,7 @@ def test_retrofit_patch_matches_full_recompile() -> None:
         compiled_base, site_indices, building_ids=stems
     )
 
+    infil_cell_changed = False
     for scell in campaign_cells:
         if scell.name == "baseline":
             continue
@@ -294,6 +326,8 @@ def test_retrofit_patch_matches_full_recompile() -> None:
                 )
             )
         assert patched_changed == ref_changed, scell.name
+        if scell.measure_ids == ("infiltration_tightening",):
+            infil_cell_changed = bool(ref_changed)
         ref_batch = pack_compiled_general_buildings(
             ref_compiled, site_indices, building_ids=stems
         )
@@ -333,6 +367,7 @@ def test_retrofit_patch_matches_full_recompile() -> None:
             rtol=1.0e-5,
             atol=1.0e-4,
         )
+    assert infil_cell_changed, "Expected infiltration_tightening to change >= 1 sample"
 
     # Full physics parity check on combined all-3-measures cell
     all_cell = campaign_cells[-1]

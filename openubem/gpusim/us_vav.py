@@ -1430,7 +1430,12 @@ def size_vav_system(
         t_rh_in = spec.central_heat_setpoint_c
         t_rh_out = z.max_reheat_temp_c
         v_rh = max(v_min, v_heat)
-        q_rh_load = q_h + rho_std * v_rh * cp_h * max(0.0, zone_heat_t_c[i] - t_rh_in)
+        t_rh_zone = (
+            zone_cool_t_c[i]
+            if (q_h <= 0.0 and zone_heat_t_c[i] == 0.0)
+            else zone_heat_t_c[i]
+        )
+        q_rh_load = q_h + rho_std * v_rh * cp_h * max(0.0, t_rh_zone - t_rh_in)
         q_rh_cap = rho_std * v_rh * cp_h * max(0.0, t_rh_out - t_rh_in)
         q_rh = min(q_rh_load, q_rh_cap)
         z_rh.append(q_rh)

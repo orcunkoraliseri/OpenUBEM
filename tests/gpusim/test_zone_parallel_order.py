@@ -195,7 +195,7 @@ def _fake_cupy(order: int, build_dir: Path, compiler: str) -> types.ModuleType:
     cp.asarray = lambda a, dtype=None: _wrap(np.array(a, dtype=dtype))
     cp.zeros = lambda shape, dtype=float: _wrap(np.zeros(shape, dtype=dtype))
     cp.ones = lambda shape, dtype=float: _wrap(np.ones(shape, dtype=dtype))
-    cp.sum = lambda a: _wrap(np.asarray(np.sum(a)))
+    cp.sum = lambda a: np.asarray(np.sum(a)).view(_Array)
     cp.stack = lambda a, axis=0: _wrap(np.stack(a, axis=axis))
     cp.ascontiguousarray = lambda a, dtype=None: _wrap(np.ascontiguousarray(a, dtype=dtype))
     cp.cuda = types.SimpleNamespace(Stream=types.SimpleNamespace(null=types.SimpleNamespace(synchronize=lambda: None)))
@@ -250,7 +250,9 @@ def case(tmp_path_factory, compiler):
 
 def _run_emulated(monkeypatch, order, case, compiler):
     batch, weather, _, build_dir = case
-    monkeypatch.setitem(sys.modules, "cupy", _fake_cupy(order, build_dir, compiler))
+    fake = _fake_cupy(order, build_dir, compiler)
+    assert fake.sum(fake.ones(3, dtype=fake.int32)).get().shape == ()
+    monkeypatch.setitem(sys.modules, "cupy", fake)
     general_cuda._compile_general_cuda_module.cache_clear()
     try:
         return general_cuda.run_general_cuda(batch, [weather], zone_parallel=True, record_zone_temp=True)

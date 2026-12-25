@@ -128,8 +128,13 @@ def test_interior_walls_are_interzone_pairs(name, monkeypatch, caplog):
 
 
 @pytest.mark.parametrize("name", ["l_clockwise", "square_clockwise"])
-def test_switch_off_shows_the_fault_and_file_repair_removes_it(name, monkeypatch, tmp_path):
+@pytest.mark.parametrize("wall_orientation_off", [False, True])
+def test_switch_off_shows_the_fault_and_file_repair_removes_it(
+    name, wall_orientation_off, monkeypatch, tmp_path
+):
     monkeypatch.setenv(SWITCH, "0")
+    if wall_orientation_off:
+        monkeypatch.setenv("OPENUBEM_WALL_ORIENTATION_FIX", "0")
     idf, text = _build(name)
     inside = [w for w in _inside_walls(idf) if str(w.Outside_Boundary_Condition).lower() == "outdoors"]
     assert inside
@@ -141,6 +146,8 @@ def test_switch_off_shows_the_fault_and_file_repair_removes_it(name, monkeypatch
     assert report["unpaired"] == []
     assert report["paired_walls"] == len(inside)
     assert len(report["removed_windows"]) == len(inside)
+    if wall_orientation_off:
+        assert report["reversed_walls"] > 0
 
     from geomeppy import IDF
 

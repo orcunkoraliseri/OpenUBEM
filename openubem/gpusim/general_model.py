@@ -435,7 +435,11 @@ class GeneralBatch:
 
     zone_water: np.ndarray | None = None        # [Z, 8760, 4] float32
     zone_sizing_day_shift: np.ndarray | None = None  # [Z] int32
-    zone_people: np.ndarray | None = None  # [Z, 8760, 3] float32
+    zone_people: np.ndarray | None = None
+    zone_latent_hr: np.ndarray | None = None
+    zone_water_fix_offset: np.ndarray | None = None
+    zone_water_fix: np.ndarray | None = None
+    zone_multiplier: np.ndarray | None = None
 
 
 WATER_DENSITY: float = 1000.0
@@ -575,18 +579,24 @@ def _zone_systems(
             member["v_oa"] = member["v_oa"] * scale
 
 
-ZONE_HOUR_STRIDE: int = 7
+ZONE_HOUR_STRIDE: int = 8
 
 
 def zone_hour_inputs(batch: GeneralBatch) -> np.ndarray | None:
-    """Per zone and hour kernel inputs: four water terms, then three of people."""
-    if batch.zone_water is None and batch.zone_people is None:
+    """Per zone and hour kernel inputs: water, people, and internal latent W."""
+    if (
+        batch.zone_water is None
+        and batch.zone_people is None
+        and batch.zone_latent_hr is None
+    ):
         return None
     out = np.zeros((batch.n_zones_total, 8760, ZONE_HOUR_STRIDE), dtype=np.float32)
     if batch.zone_water is not None:
         out[:, :, :4] = batch.zone_water
     if batch.zone_people is not None:
-        out[:, :, 4:] = batch.zone_people
+        out[:, :, 4:7] = batch.zone_people
+    if batch.zone_latent_hr is not None:
+        out[:, :, 7] = batch.zone_latent_hr
     return out
 
 
@@ -624,6 +634,7 @@ def _sizing_calendar(batch: GeneralBatch) -> dict[str, np.ndarray]:
         "zone_vent_flow_hr",
         "zone_water",
         "zone_people",
+        "zone_latent_hr",
     )
     out = {n: getattr(batch, n).copy() for n in names if getattr(batch, n) is not None}
     for z, days in enumerate(shift):
@@ -634,6 +645,19 @@ def _sizing_calendar(batch: GeneralBatch) -> dict[str, np.ndarray]:
         hours = (source[:, None] * 24 + np.arange(24)).ravel()
         for name, values in out.items():
             values[z] = getattr(batch, name)[z][hours]
+    if batch.zone_water_fix is not None and batch.zone_water_fix_offset is not None:
+        wfix = batch.zone_water_fix.copy()
+        for z, days in enumerate(shift):
+            if days == 0:
+                continue
+            source = np.arange(365) + int(days)
+            source[source >= 365] -= 7
+            hours = (source[:, None] * 24 + np.arange(24)).ravel()
+            f0 = int(batch.zone_water_fix_offset[z])
+            f1 = int(batch.zone_water_fix_offset[z + 1])
+            for fi in range(f0, f1):
+                wfix[fi] = batch.zone_water_fix[fi][hours]
+        out["zone_water_fix"] = wfix
     return out
 
 
@@ -687,20 +711,31 @@ def size_zone_systems(batch: GeneralBatch, peak_flow: np.ndarray) -> GeneralBatc
         if info["type"] == SYS_TYPES["vavproportional"]:
             vav.setdefault((int(batch.zone_bldg_idx[z]), info["group"]), []).append(z)
     for members in vav.values():
-        design_sum = float(np.sum(zone_sys[members, 2], dtype=np.float64))
+        mult_fn = (
+            (lambda zi: float(batch.zone_multiplier[zi]))
+            if batch.zone_multiplier is not None
+            else (lambda zi: 1.0)
+        )
+        design_sum = float(
+            np.sum([zone_sys[z, 2] * mult_fn(z) for z in members], dtype=np.float64)
+        )
         if design_sum <= 0.0:
             continue
         oa_sum = np.sum(
-            [batch.zone_sys_info[z]["oa_hr"] for z in members], axis=0
+            [batch.zone_sys_info[z]["oa_hr"] * mult_fn(z) for z in members], axis=0
         )
         for z in members:
             zone_sys[z, SYS_HDR : SYS_HDR + 8760] = (
                 oa_sum * float(zone_sys[z, 2]) / design_sum
             )
     for members in units.values():
-        _size_zone_units(zone_sys, batch.zone_sys_info, members, peak_flow)
+        _size_zone_units(
+            zone_sys, batch.zone_sys_info, members, peak_flow, batch.zone_multiplier
+        )
     for members in plants.values():
-        _size_vav_plant(zone_sys, batch.zone_sys_info, members, peak_flow)
+        _size_vav_plant(
+            zone_sys, batch.zone_sys_info, members, peak_flow, batch.zone_multiplier
+        )
     has_cooling = batch.zone_has_cooling.copy()
     for z, info in enumerate(batch.zone_sys_info):
         if info is not None and info.get("no_cooling_coil"):
@@ -713,13 +748,19 @@ def _size_zone_units(
     infos: list[dict[str, Any] | None],
     members: list[int],
     peaks: np.ndarray,
+    zone_multiplier: np.ndarray | None = None,
 ) -> None:
     """Size the zone units and water loop of one building and fill the zone headers."""
     first = infos[members[0]]["unit"]
-    records = [
-        {
+    expanded_records: list[dict[str, Any]] = []
+    first_idx: list[int] = []
+    for z in members:
+        mult = max(1, int(round(float(zone_multiplier[z])))) if zone_multiplier is not None else 1
+        rec = {
             "heat": [float(v) for v in peaks[z, 4:9]],
             "cool": [float(v) for v in peaks[z, 9:14]],
+            "heat_flow": float(peaks[z, 14]) if peaks.shape[1] > 14 else 0.0,
+            "cool_flow": float(peaks[z, 15]) if peaks.shape[1] > 15 else 0.0,
             "sf_heat": infos[z]["sf_heat"],
             "sf_cool": infos[z]["sf_cool"],
             "v_oa": infos[z]["v_oa"],
@@ -727,11 +768,14 @@ def _size_zone_units(
             "t_cool": infos[z]["t_cool"],
             "t_heat": infos[z]["t_heat"],
         }
-        for z in members
-    ]
-    rows, params = us_other_systems.size_units(first["kind"], first["spec"], records, first["elevation"])
+        first_idx.append(len(expanded_records))
+        expanded_records.extend([rec] * mult)
+    rows, params = us_other_systems.size_units(
+        first["kind"], first["spec"], expanded_records, first["elevation"]
+    )
     lead = min(members)
-    for z, row in zip(members, rows):
+    for z, idx in zip(members, first_idx):
+        row = rows[idx]
         zone_sys[z, :SYS_HDR] = 0.0
         zone_sys[z, 0] = us_other_systems.KIND_CODES[first["kind"]]
         zone_sys[z, 7] = lead - z
@@ -745,6 +789,7 @@ def _size_vav_plant(
     infos: list[dict[str, Any] | None],
     members: list[int],
     peaks: np.ndarray,
+    zone_multiplier: np.ndarray | None = None,
 ) -> None:
     """Size one VAV air system and its plant and fill the zone headers."""
     first = infos[members[0]]["vav"]
@@ -753,11 +798,19 @@ def _size_vav_plant(
     order = [by_name[s.name.casefold()] for s in zones]
     if len(order) != len(members):
         raise ValueError("VAV system: zone list does not match the building zones")
-    spec = replace(first["spec"], zones=tuple(zones))
+    expanded_zones: list[Any] = []
+    expanded_order: list[int] = []
+    first_idx: list[int] = []
+    for z_spec, z in zip(zones, order):
+        mult = max(1, int(round(float(zone_multiplier[z])))) if zone_multiplier is not None else 1
+        first_idx.append(len(expanded_order))
+        expanded_zones.extend([z_spec] * mult)
+        expanded_order.extend([z] * mult)
+    spec = replace(first["spec"], zones=tuple(expanded_zones))
     records: dict[str, list[list[float]]] = {}
     for key, start, factor in (("heat", 4, "sf_heat"), ("cool", 9, "sf_cool")):
         records[key] = []
-        for z in order:
+        for z in expanded_order:
             row = [float(v) for v in peaks[z, start : start + 5]]
             row[0] *= infos[z][factor]
             records[key].append(row)
@@ -765,20 +818,20 @@ def _size_vav_plant(
         spec,
         records["cool"],
         records["heat"],
-        [infos[z]["v_oa"] for z in order],
+        [infos[z]["v_oa"] for z in expanded_order],
         us_systems.std_pressure(first["elevation"]),
     )
     lead = min(members)
-    for k, z in enumerate(order):
-        z_spec = spec.zones[k]
+    for idx, z in zip(first_idx, order):
+        z_spec = spec.zones[idx]
         electric = z_spec.reheat_type.casefold() == "electric"
         zone_sys[z, 0] = SYS_VAV_PLANT
         zone_sys[z, 1] = 1.0 if electric else 0.0
-        zone_sys[z, 2] = sizes.zone_max_flow_m3_s[k]
+        zone_sys[z, 2] = sizes.zone_max_flow_m3_s[idx]
         zone_sys[z, 3] = z_spec.min_flow_frac
         zone_sys[z, 4] = spec.cool_supply_min_c
         zone_sys[z, 5] = z_spec.max_reheat_temp_c
-        zone_sys[z, 6] = sizes.zone_reheat_cap_w[k] if electric else 0.0
+        zone_sys[z, 6] = sizes.zone_reheat_cap_w[idx]
         zone_sys[z, 7] = lead - z
         zone_sys[z, 8] = 1.0 if not electric and z_spec.damper_action.casefold() == "reverse" else 0.0
     zone_sys[lead, SYS_VAV_BASE : SYS_VAV_BASE + us_vav.VAV_PARAM_COUNT] = us_vav.vav_params(spec, sizes, first.get("ep_coil_tol", True))
@@ -804,10 +857,15 @@ def _size_single_zone(row: np.ndarray, info: dict[str, Any], peaks: np.ndarray) 
         "heat_flow": None,
         "oa_flow": info["v_oa"],
     }
-    if heat[0] <= 0.0 or cool[0] <= 0.0:
-        raise ValueError(f"System {spec['name']!r}: a design load is zero, cannot size it")
+    if heat[0] <= 0.0 and cool[0] <= 0.0 and info["supply_max"] is None:
+        raise ValueError(f"System {spec['name']!r}: both design loads are zero, cannot size it")
     if info["supply_max"] is not None:
         design["cool_flow"] = design["heat_flow"] = info["supply_max"]
+    else:
+        if len(peaks) > 14 and float(peaks[14]) > 0.0:
+            design["heat_flow"] = float(peaks[14]) * info["sf_heat"]
+        if len(peaks) > 15 and float(peaks[15]) > 0.0:
+            design["cool_flow"] = float(peaks[15]) * info["sf_cool"]
     sized = us_systems.size(spec, design, info["single_zone"]["elevation"])
     row[0] = SYS_SINGLE_ZONE
     row[1] = 1.0 if sized["economizer"] else 0.0
@@ -1079,11 +1137,13 @@ def _compile_one_general_building(
     for zi, zobj in enumerate(zone_objs):
         zname = _field(zobj, 0).upper()
         zone_key_to_local[zname.casefold()] = zi
+        zmult = max(1.0, _float_field(zobj, 6, 1.0))
         zvol = _float_field(zobj, 8, 0.0)
         zflr = _float_field(zobj, 9, 0.0)
         zones_data.append(
             {
                 "name": zname,
+                "multiplier": zmult,
                 "volume": zvol,
                 "floor_area": zflr,
                 "surfaces": [],
@@ -1402,7 +1462,9 @@ def _compile_one_general_building(
         zd["design_people"] = 0.0
         zd["sys"] = None
         zd["water_hr"] = None
+        zd["water_fix"] = []
         zd["people_hr"] = None
+        zd["latent_hr"] = np.zeros(8760, dtype=np.float64)
         zd["lights_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["equip_w_hr"] = np.zeros(8760, dtype=np.float64)
         zd["gas_equip_w_hr"] = np.zeros(8760, dtype=np.float64)
@@ -1447,6 +1509,8 @@ def _compile_one_general_building(
         q_tot = design_w * sched
         zd["gain_conv_hr"] += q_tot * f_conv
         zd["gain_rad_hr"] += q_tot * f_rad
+        if f_lat > 0.0:
+            zd["latent_hr"] += q_tot * f_lat
         if out_key is not None:
             zd[out_key] += q_tot
 
@@ -1513,10 +1577,12 @@ def _compile_one_general_building(
             zd["people_hr"][:, 0] += count * f_rad
             zd["people_hr"][:, 1] += count * (1.0 - f_rad)
             continue
-        # Approx sensible fraction ~0.6 of total metabolic activity
-        q_sens = n_ppl * occ_sch * act_sch * 0.6
+        f_sens = _float_field(ppl, 8, 0.6)
+        q_tot = n_ppl * occ_sch * act_sch
+        q_sens = np.clip(q_tot * f_sens, 0.0, q_tot)
         zd["gain_rad_hr"] += q_sens * f_rad
         zd["gain_conv_hr"] += q_sens * (1.0 - f_rad)
+        zd["latent_hr"] += q_tot - q_sens
 
     # Ventilation & Infiltration
     for obj in by_type.get("ZONEVENTILATION:DESIGNFLOWRATE", []) + by_type.get(
@@ -1662,6 +1728,8 @@ def _compile_one_general_building(
             ],
             axis=1,
         )
+        if np.any(latent_fraction > 0.0) and np.any(mass_flow > 0.0):
+            zd["water_fix"].append(np.stack([latent_fraction, mass_flow], axis=1))
     vav_objects = by_type.get("OPENUBEM:VAVTEMPLATE", [])
     if vav_objects:
         vav_spec = us_vav.parse_vav_system(
@@ -1882,6 +1950,7 @@ def pack_compiled_general_buildings(
     zone_bldg_idx = np.zeros(z_total, dtype=np.int32)
     zone_volume = np.zeros(z_total, dtype=np.float32)
     zone_floor_area = np.zeros(z_total, dtype=np.float32)
+    zone_multiplier = np.ones(z_total, dtype=np.float32)
     zone_centroid_z = np.zeros(z_total, dtype=np.float32)
     zone_has_hvac = np.zeros(z_total, dtype=np.int32)
     zone_has_cooling = np.zeros(z_total, dtype=np.int32)
@@ -1992,8 +2061,10 @@ def pack_compiled_general_buildings(
             z_cursor += 1
             zone_names.append(f"{item['building_id']}::{zd['name']}")
             zone_bldg_idx[zi] = bi
+            zmult = max(1.0, float(zd.get("multiplier", 1.0)))
+            zone_multiplier[zi] = zmult
             zone_volume[zi] = float(zd["volume"])
-            zone_floor_area[zi] = float(zd["floor_area"])
+            zone_floor_area[zi] = float(zd["floor_area"]) * zmult
             zone_centroid_z[zi] = float(zd["centroid_z"])
             zone_has_hvac[zi] = int(zd["has_hvac"])
             zone_has_cooling[zi] = int(zd["has_cooling"])
@@ -2004,9 +2075,9 @@ def pack_compiled_general_buildings(
             zone_gain_conv_hr[zi] = zd["gain_conv_hr"].astype(np.float32)
             zone_gain_rad_hr[zi] = zd["gain_rad_hr"].astype(np.float32)
             zone_vent_flow_hr[zi] = zd["vent_flow_hr"].astype(np.float32)
-            bldg_lights_w_hr[bi] += zd["lights_w_hr"].astype(np.float32)
-            bldg_equip_w_hr[bi] += zd["equip_w_hr"].astype(np.float32)
-            bldg_gas_equip_w_hr[bi] += zd["gas_equip_w_hr"].astype(np.float32)
+            bldg_lights_w_hr[bi] += zd["lights_w_hr"].astype(np.float32) * zmult
+            bldg_equip_w_hr[bi] += zd["equip_w_hr"].astype(np.float32) * zmult
+            bldg_gas_equip_w_hr[bi] += zd["gas_equip_w_hr"].astype(np.float32) * zmult
 
             surfs = zd["surfaces"]
             n_sz = len(surfs)
@@ -2164,6 +2235,13 @@ def pack_compiled_general_buildings(
         for z, row in enumerate(people_rows):
             if row is not None:
                 zone_people[z] = row
+    zone_latent_hr = None
+    latent_rows = [zd.get("latent_hr") for item in compiled for zd in item["zones"]]
+    if any(row is not None and np.any(row) for row in latent_rows):
+        zone_latent_hr = np.zeros((z_total, 8760), dtype=np.float32)
+        for z, row in enumerate(latent_rows):
+            if row is not None:
+                zone_latent_hr[z] = row
     zone_water = None
     water_rows = [zd["water_hr"] for item in compiled for zd in item["zones"]]
     if any(row is not None for row in water_rows):
@@ -2171,6 +2249,19 @@ def pack_compiled_general_buildings(
         for z, row in enumerate(water_rows):
             if row is not None:
                 zone_water[z] = row
+    zone_water_fix_offset = None
+    zone_water_fix = None
+    fix_lists = [zd.get("water_fix", []) for item in compiled for zd in item["zones"]]
+    if any(len(fl) >= 2 for fl in fix_lists):
+        zone_water_fix_offset = np.zeros(z_total + 1, dtype=np.int32)
+        chunks: list[np.ndarray] = []
+        cursor = 0
+        for z, fl in enumerate(fix_lists):
+            if len(fl) >= 2:
+                chunks.extend(row.astype(np.float32) for row in fl)
+                cursor += len(fl)
+            zone_water_fix_offset[z + 1] = cursor
+        zone_water_fix = np.ascontiguousarray(np.stack(chunks, axis=0), dtype=np.float32)
 
     zone_sys = None
     zone_sys_info = [zd["sys"] for item in compiled for zd in item["zones"]]
@@ -2198,6 +2289,10 @@ def pack_compiled_general_buildings(
     return GeneralBatch(
         zone_water=zone_water,
         zone_people=zone_people,
+        zone_latent_hr=zone_latent_hr,
+        zone_water_fix_offset=zone_water_fix_offset,
+        zone_water_fix=zone_water_fix,
+        zone_multiplier=zone_multiplier,
         zone_sizing_day_shift=np.asarray(
             [
                 item.get("sizing_day_shift", 0)

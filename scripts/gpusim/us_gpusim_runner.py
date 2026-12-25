@@ -5,30 +5,46 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ProcessPoolExecutor
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+import gc
 import hashlib
+import io
 import json
 import multiprocessing
 import os
 from pathlib import Path
+import signal
 import sys
 import time
 from typing import Any
 import zipfile
+
+_ROOT = str(Path(__file__).resolve().parents[2])
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+if __name__ in ("__main__", "__mp_main__"):
+    for _var in (
+        "RAYON_NUM_THREADS",
+        "OMP_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        os.environ.setdefault(_var, "1")
 
 import numpy as np
 import pandas as pd
 
 os.environ.setdefault("OPENUBEM_RUST_BACKEND", "auto")
 
+from openubem.gpusim.backends import general_cuda
 from openubem.gpusim.backends.general_cuda import GeneralSimResult, run_general_cuda
 from openubem.gpusim.backends.general_host import run_general_host
 from openubem.gpusim.backends.kernel.pack import deduplicate_weather
-from openubem.gpusim.dispatch import probe_hardware
 from openubem.gpusim.general_model import (
     GeneralBatch,
     _compile_one_general_building,
     pack_compiled_general_buildings,
+    zone_hour_inputs,
 )
 from openubem.gpusim.progress import ProgressTracker
 from openubem.gpusim.retrofit_patch import (
@@ -49,13 +65,15 @@ from openubem.gpusim.us_other_energy import (
     format_t27_table,
     score_physics_against_key,
 )
+from openubem.gpusim import us_other_systems
 from openubem.gpusim.weather import WeatherSeries, load_epw_weather
 from openubem.results.carbon import compute_gwp
 from openubem.scenarios.campaign import build_full_factorial_campaign
-from openubem.scenarios.measures import load_measures
+from openubem.scenarios.measures import _MEASURES_PATH, load_measures
+from scripts.gpusim import card_tools
 
 ENGINE_STAMP: str = "gpusim_s2b_ideal_loads"
-VINTAGE_STAMP: str = "gpusim-adapted-2026-11-29"
+VINTAGE_STAMP: str = "gpusim-adapted-2026-12-25"
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[2]
 PHASEE_DIR: Path = (
@@ -126,6 +144,7 @@ class BuildingRecord:
     idf_sha256: str
     idf_file: str
     roofs_exposed: int = 0
+    raw_idf_text: str = ""
 
 
 class InputError(RuntimeError):
@@ -433,8 +452,11 @@ def _load_adopted_buildings(
             idf_sha256=meta[8],
             idf_file=meta[9],
             roofs_exposed=n_roofs,
+            raw_idf_text=raw_text,
         )
-        for meta, adapted, n_roofs in zip(meta_rows, adapted_texts, roof_counts)
+        for meta, adapted, n_roofs, raw_text in zip(
+            meta_rows, adapted_texts, roof_counts, raw_idfs
+        )
     ]
     tracker.finish(detail=f"loaded {len(records)} adapted IDFs")
     return records
@@ -445,13 +467,13 @@ def _select_backend(device: str) -> str:
     req = device.strip().lower()
     if req not in ("auto", "cuda", "cpu"):
         raise ValueError(f"Unsupported --device {device!r}; use auto, cuda, or cpu")
-    prof = probe_hardware()
+    if req == "cpu":
+        return "cpu_host"
+    problem = card_tools.card_problem()
+    if problem is None:
+        return "cuda"
     if req == "cuda":
-        if not prof.has_cuda_kernels:
-            raise RuntimeError("CUDA + CuPy requested but unavailable on this host")
-        return "cuda"
-    if req == "auto" and prof.has_cuda_kernels:
-        return "cuda"
+        raise InputError(f"CUDA + CuPy requested but unavailable: {problem}")
     return "cpu_host"
 
 
@@ -845,12 +867,23 @@ def _run_batch_sim(
     backend: str,
     *,
     max_workers: int,
+    record_zone_temp: bool = False,
 ) -> tuple[GeneralSimResult, np.ndarray, np.ndarray, np.ndarray]:
     """Execute one packed ``GeneralBatch`` on CUDA GPU or multi-threaded CPU host."""
     if backend == "cuda":
-        res = run_general_cuda(batch, site_weathers, zone_parallel=True)
+        res = run_general_cuda(
+            batch,
+            site_weathers,
+            record_zone_temp=record_zone_temp,
+            zone_parallel=True,
+        )
     else:
-        res = run_general_host(batch, site_weathers, max_workers=max_workers)
+        res = run_general_host(
+            batch,
+            site_weathers,
+            record_zone_temp=record_zone_temp,
+            max_workers=max_workers,
+        )
 
     n_bldg = len(batch.building_ids)
     lights_kwh_hr = (
@@ -877,6 +910,16 @@ def _hvac_covered(res: GeneralSimResult, b_idx: int) -> bool:
     return bool(flags is not None and flags[b_idx])
 
 
+def _zone_ranges(compiled: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    ranges: list[tuple[int, int]] = []
+    cursor = 0
+    for comp in compiled:
+        nz = len(comp["zones"])
+        ranges.append((cursor, cursor + nz))
+        cursor += nz
+    return ranges
+
+
 def _convert_building_hourly_and_annual(
     rec: BuildingRecord,
     b_idx: int,
@@ -885,66 +928,109 @@ def _convert_building_hourly_and_annual(
     equip_kwh_hr: np.ndarray,
     gas_equip_kwh_hr: np.ndarray,
     cop_table: dict[str, dict[str, object]],
+    *,
+    raw_idf_text: str | None = None,
+    z_start: int = 0,
+    z_end: int = 0,
+    weather_hr: WeatherSeries | None = None,
+    sim_sph: int = 6,
 ) -> tuple[dict[str, object], dict[str, np.ndarray]]:
     """Convert simulated thermal loads and gains to metered energy and GWP."""
-    covered = _hvac_covered(res, b_idx)
-    heat_th_hr = res.hourly_heating_j[b_idx] / 3.6e6
-    cool_th_hr = (
-        res.hourly_cooling_j[b_idx] / 3.6e6
-        if res.hourly_cooling_j is not None
-        else np.zeros(8760, dtype=np.float64)
+    if weather_hr is None:
+        raise ValueError("weather_hr is required to compute complete building energy")
+    raw_text = rec.raw_idf_text if raw_idf_text is None else raw_idf_text
+    area, covered, hvac, other, oe, total_eui = _case_energy_from_sim(
+        rec.archetype_id,
+        rec.floor_area_m2,
+        raw_text,
+        b_idx,
+        z_start,
+        z_end,
+        res,
+        weather_hr,
+        cop_table,
+        sim_sph=sim_sph,
+        cop_fallback=True,
+        stem=f"{rec.cell}:{rec.stem}",
     )
-    if covered:
-        fan_hr = res.hourly_fan_j[b_idx] / 3.6e6
-        cool_elec_hr = res.hourly_cooling_elec_j[b_idx] / 3.6e6
-        heat_elec_hr = res.hourly_heating_elec_j[b_idx] / 3.6e6
-        heat_gas_hr = res.hourly_heating_gas_j[b_idx] / 3.6e6
-        pump_hr = res.hourly_pump_j[b_idx] / 3.6e6
+    heat_th_hr = hvac["heat_th_hr"]
+    cool_th_hr = hvac["cool_th_hr"]
+    fan_hr = hvac["fan_hr"]
+    pump_hr = hvac["pump_hr"]
+    cool_elec_hr = hvac["cool_elec_hr"]
+    heat_elec_hr = hvac["heat_elec_hr"]
+    heat_gas_hr = hvac["heat_gas_hr"]
+
+    lights_kwh = other.lighting_elec_kwh
+    equip_kwh = other.equipment_elec_kwh
+    gas_eq_kwh = other.cooking_gas_kwh
+    district_kwh = other.non_hvac_district_kwh
+
+    if hvac["zone_temp_nonfinite"] or not np.isfinite(total_eui):
+        heat_gas_kwh = float("nan")
+        heat_elec_kwh = float("nan")
+        cool_elec_kwh = float("nan")
+        fans_kwh = float("nan")
+        pumps_kwh = float("nan")
+        elec_kwh = float("nan")
+        gas_kwh = float("nan")
+        total_kwh = float("nan")
+        total_eui = float("nan")
+        gwp_total_kg = float("nan")
     else:
-        entry = cop_table.get(rec.archetype_id, cop_table["OpenUBEMUnknown"])
-        cool_cop = float(entry.get("cooling_cop") or 3.0)
-        raw_eff = entry.get("heating_efficiency")
-        htg_eff = float(raw_eff) if raw_eff is not None else 0.8
-        fan_hr = np.zeros(8760, dtype=np.float64)
-        pump_hr = np.zeros(8760, dtype=np.float64)
-        cool_elec_hr = cool_th_hr / max(cool_cop, 1.0e-6)
-        if str(entry.get("heating_coil_type") or "Gas") == "Electric":
-            heat_elec_hr = heat_th_hr / max(htg_eff, 1.0e-6)
-            heat_gas_hr = np.zeros(8760, dtype=np.float64)
-        else:
-            heat_elec_hr = np.zeros(8760, dtype=np.float64)
-            heat_gas_hr = heat_th_hr / max(htg_eff, 1.0e-6)
+        heat_gas_kwh = float(np.sum(heat_gas_hr))
+        heat_elec_kwh = float(np.sum(heat_elec_hr))
+        cool_elec_kwh = float(np.sum(cool_elec_hr))
+        fans_kwh = float(np.sum(fan_hr))
+        pumps_kwh = float(np.sum(pump_hr))
+        elec_kwh = (
+            heat_elec_kwh + cool_elec_kwh + fans_kwh + pumps_kwh + other.non_hvac_elec_kwh
+        )
+        gas_kwh = heat_gas_kwh + other.non_hvac_gas_kwh
+        total_kwh = total_eui * area
 
-    lights_hr = lights_kwh_hr[b_idx]
-    equip_hr = equip_kwh_hr[b_idx]
-    gas_eq_hr = gas_equip_kwh_hr[b_idx]
+        state = CITY_TO_STATE[rec.city]
+        gwp_row = compute_gwp(
+            {
+                "heating_eui_kwh_m2": heat_gas_kwh / area,
+                "cooling_eui_kwh_m2": cool_elec_kwh / area,
+                "fans_eui_kwh_m2": hvac["fans_eui"],
+                "pumps_eui_kwh_m2": hvac["pumps_eui"],
+                "lighting_eui_kwh_m2": oe["lighting_eui_kwh_m2"],
+                "equipment_eui_kwh_m2": oe["equipment_eui_kwh_m2"] + heat_elec_kwh / area,
+                "dhw_gas_eui_kwh_m2": oe["dhw_gas_eui_kwh_m2"],
+                "dhw_elec_eui_kwh_m2": oe["dhw_elec_eui_kwh_m2"],
+                "dhw_district_eui_kwh_m2": oe["dhw_district_eui_kwh_m2"],
+                "cooking_eui_kwh_m2": oe["cooking_eui_kwh_m2"],
+                "refrigeration_eui_kwh_m2": oe["refrigeration_eui_kwh_m2"],
+                "elevators_eui_kwh_m2": oe["elevators_eui_kwh_m2"],
+                "exterior_lighting_eui_kwh_m2": oe["exterior_lighting_eui_kwh_m2"],
+                "exterior_equipment_eui_kwh_m2": oe["exterior_equipment_eui_kwh_m2"],
+                "humidification_eui_kwh_m2": oe["humidification_eui_kwh_m2"],
+                "heat_recovery_eui_kwh_m2": oe["heat_recovery_eui_kwh_m2"],
+                "generators_eui_kwh_m2": oe["generators_eui_kwh_m2"],
+            },
+            state,
+        )
+        gwp_total_kg = float(gwp_row["gwp_total_kgco2_m2"]) * area
 
-    elec_hr = lights_hr + equip_hr + fan_hr + pump_hr + cool_elec_hr + heat_elec_hr
-    gas_hr = gas_eq_hr + heat_gas_hr
-
-    area = max(rec.floor_area_m2, 1.0e-6)
-    heat_gas_kwh = float(np.sum(heat_gas_hr))
-    heat_elec_kwh = float(np.sum(heat_elec_hr))
-    cool_elec_kwh = float(np.sum(cool_elec_hr))
-    lights_kwh = float(np.sum(lights_hr))
-    equip_kwh = float(np.sum(equip_hr))
-    gas_eq_kwh = float(np.sum(gas_eq_hr))
-    elec_kwh = float(np.sum(elec_hr))
-    gas_kwh = float(np.sum(gas_hr))
-    total_kwh = elec_kwh + gas_kwh
-
-    state = CITY_TO_STATE[rec.city]
-    gwp_row = compute_gwp(
-        {
-            "heating_eui_kwh_m2": heat_gas_kwh / area,
-            "cooling_eui_kwh_m2": cool_elec_kwh / area,
-            "lighting_eui_kwh_m2": lights_kwh / area,
-            "equipment_eui_kwh_m2": (equip_kwh + heat_elec_kwh + float(np.sum(fan_hr + pump_hr))) / area,
-            "cooking_eui_kwh_m2": gas_eq_kwh / area,
-        },
-        state,
+    elec_hr = (
+        fan_hr
+        + pump_hr
+        + cool_elec_hr
+        + heat_elec_hr
+        + other.hourly_lighting_elec_kwh
+        + other.hourly_equipment_elec_kwh
+        + other.hourly_dhw_elec_kwh
+        + other.hourly_elevators_elec_kwh
+        + other.hourly_refrigeration_elec_kwh
+        + other.hourly_exterior_lighting_elec_kwh
     )
-    gwp_total_kg = float(gwp_row["gwp_total_kgco2_m2"]) * area
+    gas_hr = (
+        heat_gas_hr
+        + other.hourly_cooking_gas_kwh
+        + other.hourly_dhw_gas_kwh
+    )
 
     summary_row: dict[str, object] = {
         "cell": rec.cell,
@@ -960,15 +1046,26 @@ def _convert_building_hourly_and_annual(
         "cooling_thermal_kwh": float(np.sum(cool_th_hr)),
         "heating_metered_kwh": heat_gas_kwh + heat_elec_kwh,
         "cooling_metered_kwh": cool_elec_kwh,
-        "fan_kwh": float(np.sum(fan_hr)),
+        "fan_kwh": fans_kwh,
+        "pump_kwh": pumps_kwh,
         "hvac_status": "covered" if covered else "not_covered_fixed_table",
         "lighting_kwh": lights_kwh,
         "equipment_kwh": equip_kwh,
         "gas_equipment_kwh": gas_eq_kwh,
+        "dhw_kwh": other.dhw_kwh,
+        "refrigeration_kwh": other.refrigeration_kwh,
+        "elevators_kwh": other.elevators_elec_kwh,
+        "exterior_lighting_kwh": other.exterior_lighting_elec_kwh,
+        "exterior_equipment_kwh": (
+            other.exterior_equipment_elec_kwh
+            + other.exterior_equipment_gas_kwh
+            + other.exterior_equipment_other_kwh
+        ),
+        "district_kwh": district_kwh,
         "electricity_kwh": elec_kwh,
         "gas_kwh": gas_kwh,
         "total_kwh": total_kwh,
-        "total_eui_kwh_m2": total_kwh / area,
+        "total_eui_kwh_m2": total_eui,
         "gwp_total_kgco2": gwp_total_kg,
         "engine": ENGINE_STAMP,
         "vintage": VINTAGE_STAMP,
@@ -1022,6 +1119,10 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
     )
     weather_cache = {
         name: load_epw_weather(path, steps_per_hour=6)
+        for name, path in epw_paths.items()
+    }
+    weather_1 = {
+        name: load_epw_weather(path, steps_per_hour=1)
         for name, path in epw_paths.items()
     }
     _run_input_gate(
@@ -1087,11 +1188,28 @@ def run_hourly_pilot(args: argparse.Namespace) -> None:
                 vav_ep_coil_tolerance=args.vav_coil_tolerance,
             )
             res, l_hr, e_hr, g_hr = _run_batch_sim(
-                batch, site_weathers, backend, max_workers=eff_workers
+                batch,
+                site_weathers,
+                backend,
+                max_workers=eff_workers,
+                record_zone_temp=True,
             )
+            zone_ranges = _zone_ranges(compiled)
             for idx, rec in enumerate(chunk):
+                z0, z1 = zone_ranges[idx]
                 srow, hdict = _convert_building_hourly_and_annual(
-                    rec, idx, res, l_hr, e_hr, g_hr, cop_table
+                    rec,
+                    idx,
+                    res,
+                    l_hr,
+                    e_hr,
+                    g_hr,
+                    cop_table,
+                    raw_idf_text=rec.raw_idf_text,
+                    z_start=z0,
+                    z_end=z1,
+                    weather_hr=weather_1[rec.epw_name],
+                    sim_sph=weather_cache[rec.epw_name].steps_per_hour,
                 )
                 bldg_rows.append(srow)
                 city_counts[rec.city] = city_counts.get(rec.city, 0) + 1
@@ -1266,6 +1384,10 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
         name: load_epw_weather(path, steps_per_hour=6)
         for name, path in epw_paths.items()
     }
+    weather_1 = {
+        name: load_epw_weather(path, steps_per_hour=1)
+        for name, path in epw_paths.items()
+    }
     _run_input_gate(
         records,
         epw_paths,
@@ -1383,11 +1505,27 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
 
             # 1. Baseline simulation for this chunk
             res_b, l_b, e_b, g_b = _run_batch_sim(
-                base_batch, site_weathers, backend, max_workers=eff_workers
+                base_batch,
+                site_weathers,
+                backend,
+                max_workers=eff_workers,
+                record_zone_temp=True,
             )
+            zone_ranges = _zone_ranges(compiled)
             chunk_baseline_rows: list[dict[str, object]] = [
                 _convert_building_hourly_and_annual(
-                    rec, idx, res_b, l_b, e_b, g_b, cop_table
+                    rec,
+                    idx,
+                    res_b,
+                    l_b,
+                    e_b,
+                    g_b,
+                    cop_table,
+                    raw_idf_text=rec.raw_idf_text,
+                    z_start=zone_ranges[idx][0],
+                    z_end=zone_ranges[idx][1],
+                    weather_hr=weather_1[rec.epw_name],
+                    sim_sph=weather_cache[rec.epw_name].steps_per_hour,
                 )[0]
                 for idx, rec in enumerate(chunk)
             ]
@@ -1433,9 +1571,20 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                             sub_base, sub_deltas, scell.measure_ids
                         )
                         res_s, l_s, e_s, g_s = _run_batch_sim(
-                            sub_patched, sub_sw, backend, max_workers=eff_workers
+                            sub_patched,
+                            sub_sw,
+                            backend,
+                            max_workers=eff_workers,
+                            record_zone_temp=True,
                         )
+                        sub_ranges = _zone_ranges(sub_comp)
                         for local_i, orig_i in enumerate(changed_idx):
+                            cell_raw, _ = apply_retrofit_measures_to_idf_text(
+                                chunk[orig_i].raw_idf_text,
+                                scell.measure_ids,
+                                chunk[orig_i].archetype_id,
+                                measure_specs,
+                            )
                             cell_chunk_rows[orig_i] = (
                                 _convert_building_hourly_and_annual(
                                     chunk[orig_i],
@@ -1445,6 +1594,13 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                                     e_s,
                                     g_s,
                                     cop_table,
+                                    raw_idf_text=cell_raw,
+                                    z_start=sub_ranges[local_i][0],
+                                    z_end=sub_ranges[local_i][1],
+                                    weather_hr=weather_1[chunk[orig_i].epw_name],
+                                    sim_sph=weather_cache[
+                                        chunk[orig_i].epw_name
+                                    ].steps_per_hour,
                                 )[0]
                             )
                     else:
@@ -1453,8 +1609,15 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                             site_weathers,
                             backend,
                             max_workers=eff_workers,
+                            record_zone_temp=True,
                         )
                         for orig_i in changed_idx:
+                            cell_raw, _ = apply_retrofit_measures_to_idf_text(
+                                chunk[orig_i].raw_idf_text,
+                                scell.measure_ids,
+                                chunk[orig_i].archetype_id,
+                                measure_specs,
+                            )
                             cell_chunk_rows[orig_i] = (
                                 _convert_building_hourly_and_annual(
                                     chunk[orig_i],
@@ -1464,6 +1627,13 @@ def run_retrofit_scenarios(args: argparse.Namespace) -> None:
                                     e_s,
                                     g_s,
                                     cop_table,
+                                    raw_idf_text=cell_raw,
+                                    z_start=zone_ranges[orig_i][0],
+                                    z_end=zone_ranges[orig_i][1],
+                                    weather_hr=weather_1[chunk[orig_i].epw_name],
+                                    sim_sph=weather_cache[
+                                        chunk[orig_i].epw_name
+                                    ].steps_per_hour,
                                 )[0]
                             )
 
@@ -1631,6 +1801,160 @@ def _zone_hourly_temps(
     return out
 
 
+def _total_eui_kwh_m2(
+    heating_eui: float,
+    cooling_eui: float,
+    fans_eui: float,
+    pumps_eui: float,
+    oe: dict[str, float],
+) -> float:
+    return (
+        heating_eui
+        + cooling_eui
+        + fans_eui
+        + pumps_eui
+        + oe["lighting_eui_kwh_m2"]
+        + oe["equipment_eui_kwh_m2"]
+        + oe["dhw_eui_kwh_m2"]
+        + oe["cooking_eui_kwh_m2"]
+        + oe["refrigeration_eui_kwh_m2"]
+        + oe["elevators_eui_kwh_m2"]
+        + oe["exterior_lighting_eui_kwh_m2"]
+        + oe["exterior_equipment_eui_kwh_m2"]
+        + oe["humidification_eui_kwh_m2"]
+        + oe["heat_recovery_eui_kwh_m2"]
+        + oe["generators_eui_kwh_m2"]
+    )
+
+
+def _case_energy_from_sim(
+    archetype: str,
+    floor_area_m2: float,
+    raw_idf_text: str,
+    b_idx: int,
+    z_start: int,
+    z_end: int,
+    res: GeneralSimResult,
+    weather_hr: WeatherSeries,
+    cop_table: dict[str, dict[str, object]],
+    *,
+    sim_sph: int = 6,
+    cop_fallback: bool = False,
+    stem: str = "",
+) -> tuple[float, bool, dict[str, Any], Any, dict[str, float], float]:
+    area = max(float(floor_area_m2), 1.0e-6)
+    covered = _hvac_covered(res, b_idx)
+    unconverged = getattr(res, "unconverged_steps", None)
+    unconv_n = 0
+    label = stem or f"building[{b_idx}]"
+    if unconverged is not None and b_idx < len(unconverged) and int(unconverged[b_idx]) > 0:
+        unconv_n = int(unconverged[b_idx])
+        print(f"WARNING {label}: unconverged_steps={unconv_n}", flush=True)
+    heat_th_hr = res.hourly_heating_j[b_idx] / 3.6e6
+    cool_th_hr = (
+        res.hourly_cooling_j[b_idx] / 3.6e6
+        if res.hourly_cooling_j is not None
+        else np.zeros(8760, dtype=np.float64)
+    )
+    if covered:
+        fan_hr = res.hourly_fan_j[b_idx] / 3.6e6
+        cool_elec_hr = res.hourly_cooling_elec_j[b_idx] / 3.6e6
+        heat_elec_hr = res.hourly_heating_elec_j[b_idx] / 3.6e6
+        heat_gas_hr = res.hourly_heating_gas_j[b_idx] / 3.6e6
+        pump_hr = res.hourly_pump_j[b_idx] / 3.6e6
+        heating_j = res.hourly_heating_elec_j[b_idx] + res.hourly_heating_gas_j[b_idx]
+        heating_eui = float(np.sum(heating_j)) / 3.6e6 / area
+        cooling_eui = float(np.sum(res.hourly_cooling_elec_j[b_idx])) / 3.6e6 / area
+        fans_eui = float(np.sum(res.hourly_fan_j[b_idx])) / 3.6e6 / area
+        pumps_eui = float(np.sum(res.hourly_pump_j[b_idx])) / 3.6e6 / area
+        tower_eui = float(np.sum(res.hourly_tower_j[b_idx])) / 3.6e6 / area
+    elif cop_fallback:
+        entry = cop_table.get(archetype, cop_table["OpenUBEMUnknown"])
+        cool_cop = float(entry.get("cooling_cop") or 3.0)
+        raw_eff = entry.get("heating_efficiency")
+        htg_eff = float(raw_eff) if raw_eff is not None else 0.8
+        fan_hr = np.zeros(8760, dtype=np.float64)
+        pump_hr = np.zeros(8760, dtype=np.float64)
+        cool_elec_hr = cool_th_hr / max(cool_cop, 1.0e-6)
+        if str(entry.get("heating_coil_type") or "Gas") == "Electric":
+            heat_elec_hr = heat_th_hr / max(htg_eff, 1.0e-6)
+            heat_gas_hr = np.zeros(8760, dtype=np.float64)
+        else:
+            heat_elec_hr = np.zeros(8760, dtype=np.float64)
+            heat_gas_hr = heat_th_hr / max(htg_eff, 1.0e-6)
+        heating_eui = float(np.sum(heat_elec_hr + heat_gas_hr)) / area
+        cooling_eui = float(np.sum(cool_elec_hr)) / area
+        fans_eui = 0.0
+        pumps_eui = 0.0
+        tower_eui = 0.0
+    else:
+        fan_hr = np.zeros(8760, dtype=np.float64)
+        pump_hr = np.zeros(8760, dtype=np.float64)
+        cool_elec_hr = np.zeros(8760, dtype=np.float64)
+        heat_elec_hr = np.zeros(8760, dtype=np.float64)
+        heat_gas_hr = np.zeros(8760, dtype=np.float64)
+        heating_eui = cooling_eui = fans_eui = pumps_eui = tower_eui = float("nan")
+
+    z_temps = _zone_hourly_temps(res, z_start, z_end, sim_sph)
+    zone_temp_nonfinite = any(
+        not bool(np.all(np.isfinite(arr))) for arr in z_temps.values()
+    )
+    if (
+        not zone_temp_nonfinite
+        and res.zone_mean_air_temp_c is not None
+        and z_end > z_start
+    ):
+        raw_slice = np.asarray(
+            res.zone_mean_air_temp_c[z_start:z_end], dtype=np.float64
+        )
+        if not bool(np.all(np.isfinite(raw_slice))):
+            zone_temp_nonfinite = True
+    other = compute_other_energy(raw_idf_text, weather_hr, zone_temps_c=z_temps)
+    oe = other.to_eui_dict(area)
+    total_eui = _total_eui_kwh_m2(heating_eui, cooling_eui, fans_eui, pumps_eui, oe)
+    hvac_eui_nonfinite = (covered or cop_fallback) and any(
+        not np.isfinite(v)
+        for v in (heating_eui, cooling_eui, fans_eui, pumps_eui, tower_eui)
+    )
+    oe_nonfinite = any(not np.isfinite(v) for v in oe.values())
+    if zone_temp_nonfinite:
+        print(f"WARNING {label}: non-finite zone temperature", flush=True)
+        heating_eui = cooling_eui = fans_eui = pumps_eui = tower_eui = float("nan")
+        total_eui = float("nan")
+    elif hvac_eui_nonfinite or oe_nonfinite or not np.isfinite(total_eui):
+        if covered or cop_fallback:
+            print(f"WARNING {label}: non-finite result", flush=True)
+        total_eui = float("nan")
+    reasons: list[str] = []
+    if zone_temp_nonfinite:
+        reasons.append("non-finite zone temperature")
+    elif (covered or cop_fallback) and (
+        hvac_eui_nonfinite or oe_nonfinite or not np.isfinite(total_eui)
+    ):
+        reasons.append("non-finite result")
+    if unconv_n > 0 and reasons:
+        reasons.append(f"unconverged_steps={unconv_n}")
+    non_finite_reason = "; ".join(reasons)
+    hvac = {
+        "heat_th_hr": heat_th_hr,
+        "cool_th_hr": cool_th_hr,
+        "fan_hr": fan_hr,
+        "pump_hr": pump_hr,
+        "cool_elec_hr": cool_elec_hr,
+        "heat_elec_hr": heat_elec_hr,
+        "heat_gas_hr": heat_gas_hr,
+        "heating_eui": heating_eui,
+        "cooling_eui": cooling_eui,
+        "fans_eui": fans_eui,
+        "pumps_eui": pumps_eui,
+        "tower_eui": tower_eui,
+        "zone_temp_nonfinite": zone_temp_nonfinite,
+        "unconverged_steps": unconv_n,
+        "non_finite_reason": non_finite_reason,
+    }
+    return area, covered, hvac, other, oe, total_eui
+
+
 def _case_row_from_sim(
     cell_name: str,
     stem: str,
@@ -1648,39 +1972,25 @@ def _case_row_from_sim(
     sim_sph: int = 6,
 ) -> dict[str, object]:
     """Build one ``check-physics`` output row with the key's end-use names."""
-    area = max(float(floor_area_m2), 1.0e-6)
-    covered = _hvac_covered(res, b_idx)
-    if covered:
-        heating_j = res.hourly_heating_elec_j[b_idx] + res.hourly_heating_gas_j[b_idx]
-        heating_eui = float(np.sum(heating_j)) / 3.6e6 / area
-        cooling_eui = float(np.sum(res.hourly_cooling_elec_j[b_idx])) / 3.6e6 / area
-        fans_eui = float(np.sum(res.hourly_fan_j[b_idx])) / 3.6e6 / area
-        pumps_eui = float(np.sum(res.hourly_pump_j[b_idx])) / 3.6e6 / area
-        tower_eui = float(np.sum(res.hourly_tower_j[b_idx])) / 3.6e6 / area
-    else:
-        heating_eui = cooling_eui = fans_eui = pumps_eui = tower_eui = float("nan")
-
-    z_temps = _zone_hourly_temps(res, z_start, z_end, sim_sph)
-    other = compute_other_energy(raw_idf_text, weather_hr, zone_temps_c=z_temps)
-    oe = other.to_eui_dict(area)
-
-    total_eui = (
-        heating_eui
-        + cooling_eui
-        + fans_eui
-        + pumps_eui
-        + oe["lighting_eui_kwh_m2"]
-        + oe["equipment_eui_kwh_m2"]
-        + oe["dhw_eui_kwh_m2"]
-        + oe["cooking_eui_kwh_m2"]
-        + oe["refrigeration_eui_kwh_m2"]
-        + oe["elevators_eui_kwh_m2"]
-        + oe["exterior_lighting_eui_kwh_m2"]
-        + oe["exterior_equipment_eui_kwh_m2"]
-        + oe["humidification_eui_kwh_m2"]
-        + oe["heat_recovery_eui_kwh_m2"]
-        + oe["generators_eui_kwh_m2"]
+    _, covered, hvac, _, oe, total_eui = _case_energy_from_sim(
+        archetype,
+        floor_area_m2,
+        raw_idf_text,
+        b_idx,
+        z_start,
+        z_end,
+        res,
+        weather_hr,
+        cop_table,
+        sim_sph=sim_sph,
+        cop_fallback=False,
+        stem=f"{cell_name}:{stem}" if cell_name else stem,
     )
+    heating_eui = hvac["heating_eui"]
+    cooling_eui = hvac["cooling_eui"]
+    fans_eui = hvac["fans_eui"]
+    pumps_eui = hvac["pumps_eui"]
+    tower_eui = hvac["tower_eui"]
     return {
         "cell": cell_name,
         "stem": stem,
@@ -1709,7 +2019,34 @@ def _case_row_from_sim(
         "elevators_eui_kwh_m2": oe["elevators_eui_kwh_m2"],
         "exterior_lighting_eui_kwh_m2": oe["exterior_lighting_eui_kwh_m2"],
         "exterior_equipment_eui_kwh_m2": oe["exterior_equipment_eui_kwh_m2"],
+        "_zone_temp_nonfinite": bool(hvac["zone_temp_nonfinite"]),
+        "_unconverged_steps": int(hvac["unconverged_steps"]),
+        "_non_finite_reason": hvac["non_finite_reason"],
     }
+
+
+CASE_COLUMNS: list[str] = [
+    "cell",
+    "stem",
+    "archetype",
+    "system_type",
+    "hvac_covered",
+    "city",
+    "floor_area_m2",
+    *KEY_EUI_COLUMNS,
+    "tower_eui_kwh_m2",
+    "dhw_eui_kwh_m2",
+    "dhw_elec_eui_kwh_m2",
+    "dhw_gas_eui_kwh_m2",
+    "dhw_district_eui_kwh_m2",
+    "cooking_eui_kwh_m2",
+    "cooking_elec_eui_kwh_m2",
+    "refrigeration_eui_kwh_m2",
+    "refrigeration_lumped_eui_kwh_m2",
+    "elevators_eui_kwh_m2",
+    "exterior_lighting_eui_kwh_m2",
+    "exterior_equipment_eui_kwh_m2",
+]
 
 
 def run_check_physics(args: argparse.Namespace) -> None:
@@ -1924,34 +2261,917 @@ def run_check_physics(args: argparse.Namespace) -> None:
                 )
 
     pred_df = pd.DataFrame(case_rows)
-    col_order = [
-        "cell",
-        "stem",
-        "archetype",
-        "system_type",
-        "hvac_covered",
-        "city",
-        "floor_area_m2",
-        *KEY_EUI_COLUMNS,
-        "tower_eui_kwh_m2",
-        "dhw_eui_kwh_m2",
-        "dhw_elec_eui_kwh_m2",
-        "dhw_gas_eui_kwh_m2",
-        "dhw_district_eui_kwh_m2",
-        "cooking_eui_kwh_m2",
-        "cooking_elec_eui_kwh_m2",
-        "refrigeration_eui_kwh_m2",
-        "refrigeration_lumped_eui_kwh_m2",
-        "elevators_eui_kwh_m2",
-        "exterior_lighting_eui_kwh_m2",
-        "exterior_equipment_eui_kwh_m2",
-    ]
+    col_order = CASE_COLUMNS
     pred_df = pred_df[[c for c in col_order if c in pred_df.columns]]
     pred_df.to_csv(cases_csv, index=False)
     score = score_physics_against_key(pred_df, key_df)
     report = format_t27_table(score)
     t27_txt.write_text(report + "\n", encoding="utf-8")
     print(report, flush=True)
+
+
+CASES_CSV_DEFAULT = SCENARIO_CASES_CSV
+BATCH_DIR_NAME = "batches"
+CPU_BATCH_BYTES = 1_000_000_000
+CPU_BATCH_BUILDINGS = 16
+CUDA_FREE_FRACTION = 0.6
+CUDA_BATCH_BYTES_MAX = 4_000_000_000
+CUDA_BATCH_BUILDINGS = 256
+LARGE_BUILDING_ZONES = 100
+LOCKED_WAIT_S = 600
+EXIT_CARD_STOPPED = 3
+EXIT_USER_STOPPED = 130
+SURFACE_STATE_BYTES = (13 + 12) * 4
+ZONE_STATE_BYTES = 30 * 4
+BUILDING_STATE_BYTES = 2 * 8760 * 4 + 5 * 4
+RUN_FIELDS: list[str] = [
+    "geo_cell",
+    "osm_id",
+    *CASE_COLUMNS,
+    "status",
+    "reason",
+    "source",
+    "idf_file",
+    "idf_sha256",
+    "backend",
+    "engine",
+    "vintage",
+]
+
+
+class CardStopped(RuntimeError):
+    """The card cannot be used any more by this process."""
+
+    def __init__(self, entries: list[dict[str, Any]], reason: str) -> None:
+        super().__init__(reason)
+        self.entries = entries
+        self.reason = reason
+
+
+class _Tracker(ProgressTracker):
+    """Progress tracker that survives a locked ``progress.json`` on Windows."""
+
+    def _write_heartbeat(self, **values: Any) -> None:
+        try:
+            super()._write_heartbeat(**values)
+        except OSError:
+            pass
+
+
+def _reason(stage: str, exc: BaseException) -> str:
+    """One-line failure reason."""
+    return " ".join(f"{stage}: {type(exc).__name__}: {exc}".split())[:300]
+
+
+def load_case_list(path: Path) -> list[dict[str, Any]]:
+    """Group a case list by building; every building gets the baseline case first.
+
+    Args:
+        path: CSV with ``cell`` (scenario), ``stem``, ``archetype``, ``city``,
+            ``floor_area_m2``, ``epw_name``, ``idf_path``, ``source`` and
+            optionally ``geo_cell`` and ``osm_id``.
+
+    Returns:
+        One dict per building, in file order, with its scenario names in ``cells``.
+
+    Raises:
+        InputError: Columns are missing, a scenario is unknown, a case is listed
+            twice, or the rows of one building disagree.
+    """
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing case list: {path}")
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+        columns = set(reader.fieldnames or [])
+    needed = {
+        "cell",
+        "stem",
+        "archetype",
+        "city",
+        "floor_area_m2",
+        "epw_name",
+        "idf_path",
+        "source",
+    }
+    if needed - columns:
+        raise InputError(f"{path} lacks columns: {', '.join(sorted(needed - columns))}")
+    known = {c.name for c in build_full_factorial_campaign()}
+    buildings: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        if row["cell"] not in known:
+            raise InputError(f"Unknown scenario cell {row['cell']!r} in {path}")
+        key = (row.get("geo_cell") or "", row["stem"])
+        info = {
+            "geo_cell": key[0],
+            "stem": key[1],
+            "osm_id": row.get("osm_id") or row["stem"],
+            "archetype": row["archetype"],
+            "city": row["city"],
+            "floor_area_m2": float(row["floor_area_m2"]),
+            "epw_name": row["epw_name"],
+            "idf_path": row["idf_path"],
+            "source": row["source"],
+        }
+        entry = buildings.setdefault(key, {**info, "cells": []})
+        if any(entry[k] != v for k, v in info.items()):
+            raise InputError(f"Rows of building {key} disagree in {path}")
+        if row["cell"] in entry["cells"]:
+            raise InputError(f"Case listed twice: {key} {row['cell']}")
+        entry["cells"].append(row["cell"])
+    for entry in buildings.values():
+        entry["cells"] = ["baseline", *[c for c in entry["cells"] if c != "baseline"]]
+    return list(buildings.values())
+
+
+def _building_key(building: dict[str, Any]) -> tuple[str, str]:
+    return (building["geo_cell"], building["stem"])
+
+
+def parse_part(text: str) -> tuple[int, int]:
+    """Read ``i/n`` with ``1 <= i <= n``."""
+    try:
+        index, count = (int(x) for x in text.split("/"))
+    except ValueError as exc:
+        raise InputError(f"--part must look like 2/4, not {text!r}") from exc
+    if not 1 <= index <= count:
+        raise InputError(f"--part needs 1 <= i <= n, not {text!r}")
+    return index, count
+
+
+def select_part(
+    buildings: list[dict[str, Any]], index: int, count: int
+) -> list[dict[str, Any]]:
+    """Deal the buildings, largest first, to ``count`` parts and return one."""
+    ordered = sorted(
+        buildings, key=lambda b: (-b["floor_area_m2"], _building_key(b))
+    )
+    return ordered[index - 1 :: count]
+
+
+def sample_buildings(
+    buildings: list[dict[str, Any]], n: int
+) -> list[dict[str, Any]]:
+    """Pick ``n`` buildings spread evenly from the largest to the smallest."""
+    ordered = sorted(
+        buildings, key=lambda b: (-b["floor_area_m2"], _building_key(b))
+    )
+    if n >= len(ordered):
+        return ordered
+    return [ordered[i * len(ordered) // n] for i in range(max(0, n))]
+
+
+def _case_idf_path(building: dict[str, Any], idf_root: Path) -> Path:
+    """The IDF named by the case list, under ``idf_root``."""
+    named = str(building["idf_path"])
+    if named.startswith(SPEED_FLEETS_PREFIX):
+        named = named[len(SPEED_FLEETS_PREFIX) :]
+    if named and (idf_root / named).is_file():
+        return idf_root / named
+    return _resolve_physics_idf(
+        building["stem"], building["city"], building["source"], idf_root
+    )
+
+
+def _prepare_building(building: dict[str, Any]) -> dict[str, Any]:
+    """Compile one building once for all its cases; failures come back as text."""
+    out: dict[str, Any] = {"building": building, "item": None, "reason": ""}
+    try:
+        payload = Path(building["idf_file"]).read_bytes()
+        out["idf_sha256"] = hashlib.sha256(payload).hexdigest()
+        raw, _ = _read_us_idf(payload, building["expose_roofs"])
+        adapted, _ = adapt_us_idf_for_gpusim(raw)
+        item = _compile_one_general_building(
+            adapted,
+            building["stem"],
+            [REPO_ROOT],
+            _WORKER_WEATHERS[building["epw_name"]],
+            compute_shading=_WORKER_COMPUTE_SHADING,
+            shading_device="cpu",
+            periodic_shadow_days=20,
+        )
+        out["deltas"] = (
+            compute_building_retrofit_deltas(
+                adapted, building["archetype"], _WORKER_MEASURES, item, [REPO_ROOT]
+            )
+            if _WORKER_WITH_DELTAS
+            else None
+        )
+        out["system_type"] = classify_system_type(raw)
+        out["raw"] = raw
+        out["item"] = _compact_compiled_item(item)
+    except Exception as exc:
+        out["reason"] = _reason("compile", exc)
+    return out
+
+
+def _init_run_worker(*initargs: Any) -> None:
+    """Initialize one compile process; the parent handles Ctrl+C."""
+    if multiprocessing.parent_process() is not None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _init_compile_worker(*initargs)
+
+
+def estimate_batch_bytes(batch: GeneralBatch) -> int:
+    """Card memory of one batch in the run pass, which is the larger of the two.
+
+    The sizing pass runs first, on the same arrays without the zone temperature
+    history, and its arrays go back to the memory pool before the run pass.
+    """
+    total = 0
+    for field in fields(batch):
+        value = getattr(batch, field.name)
+        if isinstance(value, np.ndarray) and not field.name.startswith("bldg_"):
+            total += value.nbytes
+    zone_hour = zone_hour_inputs(batch)
+    if zone_hour is not None:
+        total += zone_hour.nbytes
+    n_zones = batch.n_zones_total
+    if batch.zone_sys is not None:
+        total += n_zones * general_cuda.SYS_OUT_STRIDE * 4
+    total += n_zones * 8760 * batch.steps_per_hour * 4
+    total += n_zones * ZONE_STATE_BYTES
+    total += batch.n_surfs_total * SURFACE_STATE_BYTES
+    total += batch.batch_size * BUILDING_STATE_BYTES
+    return total
+
+
+def _entry_bytes(entry: dict[str, Any]) -> int:
+    """Card memory one compiled building adds to a batch."""
+    return estimate_batch_bytes(
+        pack_compiled_general_buildings(
+            [entry["item"]],
+            np.zeros(1, dtype=np.int32),
+            building_ids=[entry["building"]["stem"]],
+        )
+    )
+
+
+def _batch_limits(backend: str, max_buildings: int | None) -> tuple[int, int]:
+    """Return (memory budget in bytes, most buildings) for the next batch."""
+    if backend != "cuda":
+        return CPU_BATCH_BYTES, max_buildings or CPU_BATCH_BUILDINGS
+    import cupy as cp
+
+    cp.get_default_memory_pool().free_all_blocks()
+    free_bytes = int(cp.cuda.runtime.memGetInfo()[0])
+    budget = min(int(free_bytes * CUDA_FREE_FRACTION), CUDA_BATCH_BYTES_MAX)
+    if sys.platform == "win32":
+        ram = card_tools.total_ram_bytes()
+        if ram:
+            budget = min(budget, ram // 4)
+    return budget, max_buildings or CUDA_BATCH_BUILDINGS
+
+
+def _release_card(backend: str) -> None:
+    """Give cached card memory back after a failed batch."""
+    gc.collect()
+    if backend != "cuda":
+        return
+    try:
+        import cupy as cp
+
+        cp.get_default_memory_pool().free_all_blocks()
+    except Exception:
+        pass
+
+
+def _run_row(
+    entry: dict[str, Any], cell: str, backend: str, **values: Any
+) -> dict[str, Any]:
+    """One output row of one case."""
+    building = entry["building"]
+    row: dict[str, Any] = {k: "" for k in RUN_FIELDS}
+    row.update(
+        geo_cell=building["geo_cell"],
+        osm_id=building["osm_id"],
+        cell=cell,
+        stem=building["stem"],
+        archetype=building["archetype"],
+        city=building["city"],
+        floor_area_m2=building["floor_area_m2"],
+        source=building["source"],
+        idf_file=building.get("idf_rel", ""),
+        idf_sha256=entry.get("idf_sha256", ""),
+        backend=backend,
+        engine=ENGINE_STAMP,
+        vintage=VINTAGE_STAMP,
+        status="failed",
+    )
+    row.update(values)
+    return row
+
+
+def _finish_case(
+    entry: dict[str, Any], cell: str, backend: str, make_row: Any
+) -> dict[str, Any]:
+    """Turn one simulated case into a row marked ok, uncovered or failed."""
+    try:
+        raw_values = make_row()
+    except Exception as exc:
+        return _run_row(entry, cell, backend, reason=_reason("report", exc))
+    zone_temp_nonfinite = bool(raw_values.get("_zone_temp_nonfinite", False))
+    unconv_n = int(raw_values.get("_unconverged_steps", 0))
+    nf_reason = str(raw_values.get("_non_finite_reason", ""))
+    values = {k: v for k, v in raw_values.items() if k in CASE_COLUMNS}
+    if zone_temp_nonfinite:
+        reason = nf_reason or "non-finite zone temperature"
+        if unconv_n > 0 and "unconverged_steps=" not in reason:
+            reason = f"{reason}; unconverged_steps={unconv_n}"
+        return _run_row(entry, cell, backend, reason=reason)
+    if not values["hvac_covered"]:
+        status, reason = "uncovered", "no simulated system for every conditioned zone"
+    elif not np.isfinite(values["total_eui_kwh_m2"]):
+        reason = nf_reason or "non-finite result"
+        if unconv_n > 0 and "unconverged_steps=" not in reason:
+            reason = f"{reason}; unconverged_steps={unconv_n}"
+        return _run_row(entry, cell, backend, reason=reason)
+    else:
+        status = "ok"
+        reason = f"unconverged_steps={unconv_n}" if unconv_n > 0 else ""
+    for name in ("cell", "stem", "archetype", "city", "floor_area_m2"):
+        values.pop(name, None)
+    return _run_row(entry, cell, backend, status=status, reason=reason, **values)
+
+
+def _simulate_entries(
+    entries: list[dict[str, Any]], context: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Simulate compiled buildings, baseline and measure cells, without recompiling."""
+    backend = context["backend"]
+    workers = context["workers"]
+    weather_6 = context["weather_6"]
+    weather_1 = context["weather_1"]
+    cop_table = context["cop_table"]
+    campaign = context["campaign"]
+    guard = context["guard"]
+    wanted = {cell for e in entries for cell in e["building"]["cells"]}
+    compiled = [e["item"] for e in entries]
+    site_weathers, site_indices = deduplicate_weather(
+        [weather_6[e["building"]["epw_name"]] for e in entries], len(entries)
+    )
+    base_batch = pack_compiled_general_buildings(
+        compiled,
+        site_indices,
+        building_ids=[e["building"]["stem"] for e in entries],
+    )
+    res_b = _run_batch_with_temps(
+        base_batch, site_weathers, backend, max_workers=workers
+    )
+    if guard is not None:
+        guard.observe(
+            float(getattr(res_b, "max_launch_s", 0.0)), base_batch.n_zones_total
+        )
+    zone_ends = np.cumsum([len(c["zones"]) for c in compiled])
+    ranges = [(int(z1) - len(c["zones"]), int(z1)) for z1, c in zip(zone_ends, compiled)]
+
+    def _row(cell: str, idx: int, raw: str, res: GeneralSimResult) -> dict[str, Any]:
+        building = entries[idx]["building"]
+        z0, z1 = ranges[idx]
+        return _case_row_from_sim(
+            cell,
+            building["stem"],
+            building["archetype"],
+            entries[idx]["system_type"],
+            building["city"],
+            building["floor_area_m2"],
+            raw,
+            idx,
+            z0,
+            z1,
+            res,
+            weather_1[building["epw_name"]],
+            cop_table,
+            sim_sph=weather_6[building["epw_name"]].steps_per_hour,
+        )
+
+    rows: list[dict[str, Any]] = []
+    base_rows: list[dict[str, Any]] = []
+    for idx, entry in enumerate(entries):
+        row = _finish_case(
+            entry,
+            "baseline",
+            backend,
+            lambda: _row("baseline", idx, entry["raw"], res_b),
+        )
+        base_rows.append(row)
+        if "baseline" in entry["building"]["cells"]:
+            rows.append(row)
+
+    for name, scenario in campaign.items():
+        if name == "baseline" or name not in wanted:
+            continue
+        patched, changed_idx = apply_scenario_patch_to_batch(
+            base_batch, [e["deltas"] for e in entries], scenario.measure_ids
+        )
+        res_s = (
+            _run_batch_with_temps(patched, site_weathers, backend, max_workers=workers)
+            if changed_idx
+            else res_b
+        )
+        changed = set(changed_idx)
+        for idx, entry in enumerate(entries):
+            if name not in entry["building"]["cells"]:
+                continue
+            if idx not in changed:
+                rows.append({**base_rows[idx], "cell": name})
+                continue
+
+            def _make() -> dict[str, Any]:
+                cell_raw, _ = apply_retrofit_measures_to_idf_text(
+                    entry["raw"],
+                    scenario.measure_ids,
+                    entry["building"]["archetype"],
+                    context["measure_specs"],
+                )
+                return _row(name, idx, cell_raw, res_s)
+
+            rows.append(_finish_case(entry, name, backend, _make))
+    return rows
+
+
+def _run_entries(
+    entries: list[dict[str, Any]], context: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Simulate a batch; split it and try again when it cannot be packed or run.
+
+    Raises:
+        CardStopped: When the card was reset or stopped a launch.
+    """
+    backend = context["backend"]
+    guard = context["guard"]
+    try:
+        return _simulate_entries(entries, context)
+    except Exception as exc:
+        if backend == "cuda" and card_tools.is_card_dead(exc):
+            raise CardStopped(entries, _reason("card", exc)) from exc
+        failure = _reason("simulate", exc)
+        no_memory = card_tools.is_out_of_memory(exc)
+    _release_card(backend)
+    if len(entries) == 1:
+        return [
+            _run_row(entries[0], cell, backend, reason=failure)
+            for cell in entries[0]["building"]["cells"]
+        ]
+    mid = len(entries) // 2
+    if no_memory:
+        print(
+            f"batch of {len(entries)} buildings did not fit; retrying in two halves",
+            flush=True,
+        )
+        if guard is not None:
+            guard.shrink(sum(len(e["item"]["zones"]) for e in entries) // 2)
+    return _run_entries(entries[:mid], context) + _run_entries(entries[mid:], context)
+
+
+def _by_zone_cap(
+    entries: list[dict[str, Any]], guard: card_tools.LaunchGuard | None
+) -> list[list[dict[str, Any]]]:
+    """Cut a batch over the card's zone cap; a single building always runs."""
+    groups: list[list[dict[str, Any]]] = []
+    zones = 0
+    for entry in entries:
+        n_zones = len(entry["item"]["zones"])
+        if not groups or (guard is not None and zones + n_zones > guard.zone_cap):
+            groups.append([])
+            zones = 0
+        groups[-1].append(entry)
+        zones += n_zones
+    return groups
+
+
+def _csv_text(rows: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=RUN_FIELDS, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(
+        {
+            k: "" if isinstance(v, float) and np.isnan(v) else v
+            for k, v in row.items()
+        }
+        for row in rows
+    )
+    return buf.getvalue()
+
+
+def _replace(path: Path, text: str) -> None:
+    """Atomically replace ``path``, waiting while another program holds it."""
+    tmp = path.with_name(path.name + ".tmp")
+    started = time.monotonic()
+    while True:
+        try:
+            _write_durably(tmp, text, "w")
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if time.monotonic() - started > LOCKED_WAIT_S:
+                raise
+            print(
+                f"Waiting: {path.name} is locked. Close it if it is open in Excel.",
+                flush=True,
+            )
+            time.sleep(5)
+
+
+def _batch_files(out_dir: Path) -> list[Path]:
+    return sorted((out_dir / BATCH_DIR_NAME).glob("batch_*.csv"))
+
+
+def read_results(out_dir: Path) -> dict[tuple[str, str, str], dict[str, str]]:
+    """Latest saved row of every case, keyed by (geo_cell, stem, cell)."""
+    rows: dict[tuple[str, str, str], dict[str, str]] = {}
+    for path in _batch_files(out_dir):
+        with path.open(encoding="utf-8", newline="") as handle:
+            for row in csv.DictReader(handle):
+                rows[(row["geo_cell"], row["stem"], row["cell"])] = row
+    return rows
+
+
+def _case_name(row: dict[str, Any]) -> str:
+    return f"{row['geo_cell']}:{row['stem']}:{row['cell']}"
+
+
+def _default_workers() -> int:
+    workers = max(1, (os.cpu_count() or 2) - 2)
+    if sys.platform == "win32":
+        ram = card_tools.total_ram_bytes()
+        if ram:
+            workers = min(workers, max(1, ram // 2_000_000_000))
+    return min(workers, 61)
+
+
+def _duration_text(seconds: float) -> str:
+    if seconds < 90:
+        return f"{seconds:.0f} seconds"
+    if seconds < 90 * 60:
+        return f"{seconds / 60:.0f} minutes"
+    return f"{seconds / 3600:.1f} hours"
+
+
+def _engine_code_sha256() -> str:
+    root_resolved = REPO_ROOT.resolve()
+    candidates: list[Path] = []
+    candidates.extend((REPO_ROOT / "openubem" / "gpusim").rglob("*.py"))
+    candidates.extend(
+        (REPO_ROOT / "openubem" / "gpusim" / "backends" / "kernel").glob("*.h")
+    )
+    candidates.extend(
+        [
+            REPO_ROOT / "scripts" / "gpusim" / "us_gpusim_runner.py",
+            REPO_ROOT / "scripts" / "gpusim" / "card_tools.py",
+            REPO_ROOT / "openubem" / "scenarios" / "measures.py",
+            _MEASURES_PATH,
+        ]
+    )
+
+    def _rel_key(path: Path) -> str:
+        try:
+            return path.relative_to(root_resolved).as_posix()
+        except ValueError:
+            return path.as_posix()
+
+    unique_paths = sorted(
+        {p.resolve() for p in candidates if p.is_file()},
+        key=_rel_key,
+    )
+    digest = hashlib.sha256()
+    for path in unique_paths:
+        digest.update(_rel_key(path).encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def run_cases(args: argparse.Namespace) -> tuple[int, int, int]:
+    """Run every case of a case list, saving each finished batch."""
+    t_start = time.perf_counter()
+    out_dir = Path(args.out_dir)
+    idf_root = Path(args.idf_root)
+    case_path = Path(args.cases)
+    if not idf_root.is_dir():
+        raise InputError(f"--idf-root is not a folder: {idf_root}")
+    buildings = load_case_list(case_path)
+    if args.limit is not None:
+        buildings = buildings[: max(0, args.limit)]
+    population = buildings
+    if args.sample is not None:
+        buildings = sample_buildings(buildings, args.sample)
+    index, count = parse_part(args.part)
+    buildings = select_part(buildings, index, count)
+    if not buildings:
+        raise InputError("No buildings selected")
+
+    backend = _select_backend(args.device)
+    if backend == "cuda":
+        print("Compiling the graphics card program (can take a minute) ...", flush=True)
+        general_cuda._compile_general_cuda_module()
+    workers = max(1, min(int(args.workers or _default_workers()), 61))
+
+    extra_weather = [Path(d) for d in (args.weather_dir or [])]
+    if (idf_root / "t07_resim_2026-09-09" / "weather").is_dir():
+        extra_weather.append(idf_root / "t07_resim_2026-09-09" / "weather")
+    epw_paths: dict[str, Path] = {}
+    for name in sorted({b["epw_name"] for b in buildings}):
+        try:
+            epw_paths.update(_resolve_epw_paths([name], extra_weather))
+        except FileNotFoundError:
+            print(f"Missing weather file: {name}", flush=True)
+
+    signature = {
+        "engine": ENGINE_STAMP,
+        "vintage": VINTAGE_STAMP,
+        "code sha256": _engine_code_sha256(),
+        "validated_kinds": sorted(us_other_systems.VALIDATED_KINDS),
+        "backend": backend,
+        "case list sha256": hashlib.sha256(case_path.read_bytes()).hexdigest(),
+        "weather sha256": {
+            n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in epw_paths.items()
+        },
+        "part": args.part,
+        "limit": args.limit,
+        "sample": args.sample,
+        "roof exposure": args.expose_roofs,
+        "shading": not args.no_shading,
+    }
+    run_path = out_dir / "run.json"
+    if _batch_files(out_dir) and not args.resume:
+        raise InputError(f"{out_dir} holds results; add --resume or use a new folder")
+    (out_dir / BATCH_DIR_NAME).mkdir(parents=True, exist_ok=True)
+    if _batch_files(out_dir):
+        if not run_path.is_file():
+            raise InputError(f"--resume refused: {run_path} is missing")
+        previous = json.loads(run_path.read_text(encoding="utf-8"))
+        differing = [k for k, v in signature.items() if previous.get(k) != v]
+        if differing:
+            raise InputError(
+                f"--resume refused: {', '.join(differing)} differ from the run that "
+                f"wrote {out_dir}"
+            )
+    _replace(run_path, json.dumps(signature))
+
+    guard = (
+        card_tools.LaunchGuard(out_dir / "card_limit.json", args.resume)
+        if backend == "cuda"
+        else None
+    )
+    saved = read_results(out_dir)
+    done = {k: r for k, r in saved.items() if r["status"] in ("ok", "uncovered")}
+    todo: list[dict[str, Any]] = []
+    unusable: list[tuple[dict[str, Any], str]] = []
+    weights: dict[tuple[str, str], float] = {}
+    for building in buildings:
+        key = _building_key(building)
+        cells = [c for c in building["cells"] if (*key, c) not in done]
+        b = {**building, "cells": cells, "expose_roofs": args.expose_roofs}
+        reason = ""
+        try:
+            path = _case_idf_path(building, idf_root)
+            b["idf_file"] = str(path)
+            b["idf_rel"] = path.relative_to(idf_root).as_posix()
+            weights[key] = float(path.stat().st_size)
+        except FileNotFoundError as exc:
+            reason = _reason("input", exc)
+        finished = [done[(*key, c)] for c in building["cells"] if (*key, c) in done]
+        if finished and not reason:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if any(r["idf_sha256"] != digest for r in finished):
+                raise InputError(f"--resume refused: {b['idf_rel']} has changed")
+        if not cells:
+            continue
+        if not reason and building["epw_name"] not in epw_paths:
+            reason = f"input: missing weather file {building['epw_name']}"
+        if not reason and guard is not None and building["stem"] in guard.skip:
+            reason = guard.skip[building["stem"]]
+        if reason:
+            unusable.append((b, reason))
+        else:
+            todo.append(b)
+    todo.sort(key=lambda b: (-weights[_building_key(b)], _building_key(b)))
+
+    n_cases = sum(len(b["cells"]) for b in buildings)
+    n_todo = sum(len(b["cells"]) for b in todo) + sum(
+        len(b["cells"]) for b, _ in unusable
+    )
+    print(
+        f"part {args.part} | buildings {len(buildings)} | cases {n_cases} | already "
+        f"done {n_cases - n_todo} | to run {n_todo} | backend {backend} | "
+        f"workers {workers}",
+        flush=True,
+    )
+    tracker = _Tracker(
+        "us-gpusim",
+        n_todo,
+        unit="cases",
+        status_path=out_dir / "progress.json",
+    )
+    timing = {"prepare_s": 0.0, "simulate_s": 0.0}
+    n_written = 0
+    batch_no = max((int(p.stem[6:]) for p in _batch_files(out_dir)), default=0)
+
+    def _write(rows: list[dict[str, Any]]) -> None:
+        nonlocal n_written, batch_no
+        batch_no += 1
+        _replace(
+            out_dir / BATCH_DIR_NAME / f"batch_{batch_no:06d}.csv", _csv_text(rows)
+        )
+        for row in rows:
+            if row["status"] != "ok":
+                print(
+                    f"{row['status'].upper()} {_case_name(row)}: {row['reason']}",
+                    flush=True,
+                )
+        n_written += len(rows)
+
+    for building, reason in unusable:
+        _write(
+            [
+                _run_row({"building": building}, c, backend, reason=reason)
+                for c in building["cells"]
+            ]
+        )
+
+    measure_specs = load_measures()
+    initargs = (
+        {k: str(v) for k, v in epw_paths.items()},
+        measure_specs,
+        not args.no_shading,
+        any(c != "baseline" for b in todo for c in b["cells"]),
+    )
+    context: dict[str, Any] = {
+        "backend": backend,
+        "workers": workers,
+        "guard": guard,
+        "measure_specs": measure_specs,
+        "campaign": {c.name: c for c in build_full_factorial_campaign()},
+        "cop_table": _load_cop_table(),
+        "weather_6": {
+            n: load_epw_weather(p, steps_per_hour=6) for n, p in epw_paths.items()
+        },
+        "weather_1": {
+            n: load_epw_weather(p, steps_per_hour=1) for n, p in epw_paths.items()
+        },
+    }
+    pending: dict[bool, list[dict[str, Any]]] = {}
+    used: dict[bool, int] = {}
+    zones: dict[bool, int] = {}
+    limits: dict[bool, tuple[int, int]] = {}
+
+    def _flush(key: bool) -> None:
+        entries = pending.pop(key)
+        used.pop(key)
+        zones.pop(key)
+        for group in _by_zone_cap(entries, guard):
+            started = time.perf_counter()
+            _write(_run_entries(group, context))
+            timing["simulate_s"] += time.perf_counter() - started
+            detail = f"batch of {len(group)} buildings done"
+            if guard is not None:
+                detail += f", longest card launch so far {guard.max_launch_s:.2f} s"
+            tracker.update(n_written, detail=detail)
+
+    pool: ProcessPoolExecutor | None = None
+    try:
+        if workers > 1 and len(todo) > 1:
+            pool = ProcessPoolExecutor(
+                max_workers=min(workers, len(todo)),
+                mp_context=multiprocessing.get_context("spawn"),
+                initializer=_init_run_worker,
+                initargs=initargs,
+            )
+        else:
+            _init_compile_worker(*initargs)
+        chunk_size = 4 * workers if pool is not None else 1
+        for start in range(0, len(todo), chunk_size):
+            chunk = todo[start : start + chunk_size]
+            started = time.perf_counter()
+            prepared = list(
+                pool.map(_prepare_building, chunk)
+                if pool is not None
+                else map(_prepare_building, chunk)
+            )
+            timing["prepare_s"] += time.perf_counter() - started
+            for entry in prepared:
+                if entry["reason"]:
+                    _write(
+                        [
+                            _run_row(entry, c, backend, reason=entry["reason"])
+                            for c in entry["building"]["cells"]
+                        ]
+                    )
+                    continue
+                n_zones = len(entry["item"]["zones"])
+                key = n_zones > LARGE_BUILDING_ZONES
+                try:
+                    size = _entry_bytes(entry)
+                except Exception as exc:
+                    _write(
+                        [
+                            _run_row(entry, c, backend, reason=_reason("pack", exc))
+                            for c in entry["building"]["cells"]
+                        ]
+                    )
+                    continue
+                if key in pending:
+                    budget, max_buildings = limits[key]
+                    if (
+                        used[key] + size > budget
+                        or len(pending[key]) >= max_buildings
+                        or (guard is not None and zones[key] + n_zones > guard.zone_cap)
+                    ):
+                        _flush(key)
+                if key not in pending:
+                    pending[key], used[key], zones[key] = [], 0, 0
+                    limits[key] = _batch_limits(backend, args.batch_size)
+                pending[key].append(entry)
+                used[key] += size
+                zones[key] += n_zones
+            tracker.update(n_written, detail="buildings prepared")
+        for key in list(pending):
+            _flush(key)
+    except CardStopped as stop:
+        assert guard is not None
+        if len(stop.entries) == 1:
+            guard.exclude(stop.entries[0]["building"]["stem"], stop.reason)
+        else:
+            guard.shrink(sum(len(e["item"]["zones"]) for e in stop.entries) // 2)
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+        print(
+            "STOP: the graphics card stopped the last batch. Finished cases are "
+            "saved. Run the same command again; batches will be smaller. Detail: "
+            f"{stop.reason}",
+            flush=True,
+        )
+        raise
+    except BaseException:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        raise
+    if pool is not None:
+        pool.shutdown(wait=True)
+
+    saved = read_results(out_dir)
+    ordered = [
+        saved[(*_building_key(b), c)] for b in buildings for c in b["cells"]
+    ]
+    _replace(out_dir / "results.csv", _csv_text(ordered))
+    not_ok = [r for r in ordered if r["status"] != "ok"]
+    _replace(out_dir / "not_ok.csv", _csv_text(not_ok))
+    n_failed = sum(r["status"] == "failed" for r in not_ok)
+    n_uncovered = len(not_ok) - n_failed
+    n_ok = len(ordered) - len(not_ok)
+    tracker.finish(
+        detail=f"ok {n_ok} | uncovered {n_uncovered} | "
+        f"failed {n_failed}"
+    )
+    for row in not_ok:
+        print(f"{row['status'].upper()} {_case_name(row)}", flush=True)
+    n_unsettled = sum(
+        r["status"] == "ok" and "unconverged_steps=" in r["reason"] for r in ordered
+    )
+    if n_unsettled:
+        print(
+            f"WARNING: {n_unsettled} finished cases have unsettled steps "
+            f"(see the reason column of {out_dir / 'results.csv'})",
+            flush=True,
+        )
+    print(
+        f"done: {len(ordered)} cases, {n_failed} failed, {n_uncovered} uncovered "
+        f"(listed in {out_dir / 'not_ok.csv'}) -> {out_dir / 'results.csv'} | "
+        f"compile {timing['prepare_s']:.1f} s, simulate and report "
+        f"{timing['simulate_s']:.1f} s",
+        flush=True,
+    )
+    if args.sample is not None and todo:
+        elapsed = time.perf_counter() - t_start
+        total = elapsed * len(population) / len(buildings)
+        print(
+            f"Measured here: {_duration_text(elapsed)} for {len(buildings)} "
+            f"buildings. Rough estimate for all {len(population)} buildings on "
+            f"this one machine: {_duration_text(total)}.",
+            flush=True,
+        )
+    return n_ok, n_failed, n_uncovered
+
+
+def _add_run_parser(sub: Any) -> None:
+    sp = sub.add_parser("run", help="run every case of a case list, resumable")
+    sp.add_argument("--idf-root", required=True, help="folder holding the IDF archive")
+    sp.add_argument("--cases", default=str(CASES_CSV_DEFAULT), help="case list csv")
+    sp.add_argument("--out-dir", required=True)
+    sp.add_argument("--part", default="1/1", help="i/n: run independent part i of n")
+    sp.add_argument("--limit", type=int, help="first N buildings of the case list")
+    sp.add_argument("--sample", type=int, help="N buildings spread by floor area")
+    sp.add_argument("--resume", action="store_true")
+    sp.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    sp.add_argument("--weather-dir", nargs="*", default=None)
+    sp.add_argument("--workers", type=int, help="compile processes and host threads")
+    sp.add_argument("--batch-size", type=int, help="most buildings per batch")
+    sp.add_argument("--no-shading", action="store_true")
+    sp.add_argument(
+        "--expose-roofs", action=argparse.BooleanOptionalAction, default=True
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2011,6 +3231,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--final", action="store_true")
             sp.add_argument("--stems", nargs="*", default=None)
             sp.add_argument("--pred-csv", type=str, default=None)
+    _add_run_parser(sub)
     return parser
 
 
@@ -2018,6 +3239,31 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "run":
+        try:
+            n_ok, n_failed, n_uncovered = run_cases(args)
+        except CardStopped:
+            return EXIT_CARD_STOPPED
+        except (FileNotFoundError, InputError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+        if n_ok == 0:
+            print(
+                f"ERROR: all cases failed or were uncovered "
+                f"(ok={n_ok}, failed={n_failed}, uncovered={n_uncovered}); "
+                f"inspect {Path(args.out_dir) / 'not_ok.csv'}",
+                file=sys.stderr,
+            )
+            return 1
+        if args.sample is not None and n_failed > 0:
+            print(
+                f"ERROR: sample run had {n_failed} failed case(s) "
+                f"(ok={n_ok}, uncovered={n_uncovered}); "
+                f"inspect {Path(args.out_dir) / 'not_ok.csv'}",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
     if (
         args.command != "check-physics"
         and args.idf_source == CASE_LIST_SOURCE
@@ -2041,5 +3287,22 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _command_line() -> None:
+    """Exit with 3 after a card stop and 130 after Ctrl+C."""
+    try:
+        code = main()
+    except KeyboardInterrupt:
+        print(
+            "Stopped by you. Finished cases are saved. Run the same command again "
+            "to continue.",
+            flush=True,
+        )
+        sys.exit(EXIT_USER_STOPPED)
+    if code == EXIT_CARD_STOPPED:
+        sys.stdout.flush()
+        os._exit(code)
+    sys.exit(code)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    _command_line()

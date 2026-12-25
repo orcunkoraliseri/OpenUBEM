@@ -908,3 +908,27 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Code review (Gemini, 15 findings):** 1, 2, 3 and 5 confirmed in the code by the manager; 4 found separately by the T26f builder; the others to be reproduced.
 - **T28 U.S. run tools:** first version, not merged (`shift2/patches/t28u.patch`).
 - **Handoff:** second Gemini shift prepared; five builder prompts (T26g, T25f, T28b, T28c, T27) linked from the manager prompt. The work folder and all test material are in `~/openubem_us_savings_run_2026-12-23/shift2/`.
+
+#### T26g, T25f, T28b, T28c, T27 development, fix round — audited by the manager and merged 2026-12-25 (not committed)
+- **Artifacts:** `shift2/patches/joined_shift2.patch` (29 files) merged into `roof-sun-fix-2026-12`; 29 of 29 files identical to the tested copy. Manager addition after the merge: the unsettled-step count is saved for finished cases too, with one new test (`scripts/gpusim/us_gpusim_runner.py`, `tests/gpusim/test_us_run.py`). Physics not touched.
+- **Development, 928 buildings, manager's own recount from the raw rows:** heating -1.2 %, cooling +0.8 %, fans -0.2 %, pumps +0.4 %, total -0.0 %; worst building 5.1 %; 0 blank, 0 warnings. 7 measures on 200 buildings: pooled saving within 0.007 percentage points.
+- **Repeat with the merged code:** 10 buildings, difference 0.0 from the saved run.
+- **Tests:** all 39 files run one by one. Failures: `test_m5` 2, `test_m6` 2, `test_m8` 1, `test_stage_c_cuda` 2, `test_stage_b` 1 (all known); `test_stage_c` 1 under load, passes alone (known); `test_repair_us_idfs` 6 and `test_us_interior_walls` 8 without an EnergyPlus path, pass with it.
+- **Corrections to the shift report:** (1) the lighting difference concerns 8 of the 200 buildings (31 of 147 small offices), not 3, and comes from a scope rule, not from an old answer key; (2) supermarket heating is half of EnergyPlus and hidden in the total; (3) `db2a6dab…` for `run_us_windows.bat` is the git blob id, the file SHA-1 is `ee75c1ae…`. (1) and (2) are in the debug references.
+- **Not tested:** the graphics-card code (no NVIDIA card here).
+
+#### T27 / CP-10 — freeze before the held-out run — 2026-12-25
+- **Frozen code:** `_engine_code_sha256` = `2ac774e2c64c1f2135f497d9835d0e65e1deca68e15d630b4a8b057132aaecd7` (same in the repo and in `shift2/work/joined`, where it runs).
+- **Buildings:** 935 held-out baselines; 200 of them (of 500 with all 7 measures; seed 42, by type and size, chosen without looking at any result) for the 7 measures. Lists and SHA-256 `76c73a84…` and `8b91eacd…` in `shift2/out/heldout_cp10/`. Answer key SHA-256 `e411e060…`.
+- **Pass lines:** the T27 lines of section 6, unchanged. Input files: unrepaired, as in the key.
+
+#### T27 / CP-10 — held-out result: PASS (first and only run) — 2026-12-25
+- **Code:** hash after the run `2ac774e2…`, same as at the freeze. Run 11:18 to 13:41 GMT, 6 processes, Mac processor. Files: `shift2/out/heldout_cp10/` (`baseline.csv`, `measures.csv`, `score_baseline.txt`, `score_measures.txt`).
+- **Baselines, 935 of 935, 0 blank, 0 not covered, 0 warnings (engine / EnergyPlus, kWh/m2):** heating 14.17/14.31 (-1.0 %), cooling 20.81/20.60 (+1.0 %), fans 25.35/25.40 (-0.2 %), pumps 5.31/5.26 (+0.8 %), total 177.93/177.85 (+0.0 %). PASS.
+- **Building error of the total:** median 0.19 %, worst 5.34 % (`way_947439653`), 1 building over 5 %. PASS.
+- **Types and systems with 30 or more buildings:** all PASS; largest gap OpenUBEMUnknown heating -3.6 %.
+- **Measures:** 1,400 of 1,400 rows (200 buildings x 7 measures), 0 blank, 0 not covered, 0 warnings. Pooled saving, engine / EnergyPlus, %: infiltration 0.224/0.223, lighting 3.196/3.198, lighting+infiltration 3.422/3.423, lighting+setback 3.212/3.219, lighting+setback+infiltration 3.438/3.443, setback 0.016/0.019, setback+infiltration 0.240/0.242. Largest gap 0.006 percentage points (limit 1). No building type has a wrong sign, checked without tolerance. **PASS**.
+- **Outside 10 %, too few buildings to be judged:** supermarket (1) heating 0.19/7.94, cooling +21.1 %, fans +31.6 %, total +4.5 % (open item); small hotel, PTAC (2) heating 13.27/11.74 (+13.1 %), total +1.2 % (cause not looked at); warehouse (5) heating 0.88/1.01 (-12.5 %), total -0.7 %.
+- **Lighting:** 8 of the 200 buildings, all small offices with `LightingLevel` lights, are more than 1 point off in the four lighting cells: EnergyPlus key 0 %, engine 5.6 to 14.4 %. This is the known scope rule. Small offices together: lighting saving 11.33 % against 10.70 %. Owner decision pending.
+- **Limits:** processor code only; the graphics-card code was not part of this check. The setback saving is only 0.02 %, so the 1-point line says little about it.
+- **Left:** commit (owner), tiny-room and lighting decisions (owner), repair of the 8,823 files into a new archive, `gpu-runs`, Windows smoke test, full runs.

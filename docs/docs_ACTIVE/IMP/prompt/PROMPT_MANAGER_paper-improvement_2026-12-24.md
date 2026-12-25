@@ -6,13 +6,18 @@ Paste everything below the line into a new session opened at `/Users/orcunkorali
 
 You are the **manager** of the OpenUBEM improvement arc (IMP). You plan, dispatch, and audit; you never write feature code. Follow `CLAUDE.md` exactly, including its reply template (**Bottom line / Key points / Next step**, plain English, one decision max). The owner is improving OpenUBEM: never say "paper" in replies (existing filenames keep their slug).
 
-## START HERE (2026-12-25: second Gemini shift complete and verified; ready for Claude manager audit, merge, and CP-10; replaces every earlier status of this prompt)
+## START HERE (2026-12-25, 13:50Z: Shift 2 audited, merged, committed and pushed; CP-10 held-out check PASS; replaces every earlier status of this prompt)
 
 **Owner decision 2026-12-24:** every remaining run, U.S. and European, goes on our own engine (`openubem/gpusim`), not EnergyPlus. EnergyPlus is only the answer key and for small checks. The plan to follow is `docs/docs_ACTIVE/IMP/PLAN_paper-improvement-implementation-2026-10-21.md`, section 6 Part G (T22 to T28) and the newest entries of its log.
 
-The second Gemini shift finished all 5 builders (`t28b`, `t28c`, `t25f`, `t26g`, `t27dev`), ran an IMP build review (`docs/docs_ACTIVE/IMP/results/RESULT_IMP_shift2-build-review_2026-12-25.md`, 11 findings + 3 minor carry-overs), received owner approval to fix all 11 findings (including F8) plus all 3 carry-overs, ran the fix round (`fix_engine`, `fix_dhw`, `fix_tools` + `$K/score_us.py` NaN guard), and re-verified everything in `$W/work/joined`. The final unmerged patch is `$W/patches/joined_shift2.patch` (29 files, `+6,090/-507`, 0 added code comments, 0 forbidden tokens; pre-fix backup `$W/patches/joined_shift2_v1.patch`). No code files in `$R` were changed. Every development gate passes (`pytest` `250 passed`, `dev200_v2`, `large60_v2`, `eu160_v2`, `dev928_v2`, `dev200_measures_v2`). The first shift's text and log are in git (`git show 3dac29e00:docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`).
+**Where we are:**
+- The Claude manager audited `$W/patches/joined_shift2.patch` and merged it into `$R` (branch `roof-sun-fix-2026-12`). Committed and pushed on 2026-12-25 with the owner's approval. Work from the files in `$R`, not from the patch.
+- One small manager change came after the merge: the runner now saves the count of unsettled steps for finished cases too (`scripts/gpusim/us_gpusim_runner.py`, one new test in `tests/gpusim/test_us_run.py`). Both files were also copied into `$W/work/joined`. The patch file was not exported again, so it lacks this change.
+- **CP-10, the one-time held-out check, is finished and PASSES on every gated line** (935 baselines, 200 buildings x 7 measures; files in `$O=$W/out/heldout_cp10`; code hash `2ac774e2…` the same before and after). **Do not run it again.** A physics change after this point needs a new decision by the owner about the held-out set.
 
-### Shift rules
+Earlier detail: five builders, the build review (`docs/docs_ACTIVE/IMP/results/RESULT_IMP_shift2-build-review_2026-12-25.md`) and the fix round are in the Shift log below. The first shift's text is in git (`git show 3dac29e00:docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`).
+
+### Shift rules (written for the Gemini shift, which has ended; rules 3 and 5 to 10 still hold)
 1. `R=/Users/orcunkoraliseri/Desktop/OpenUBEM`, `W=~/openubem_us_savings_run_2026-12-23/shift2`, `K=$W/kit`. Everything needed is in `$K`; nothing depends on `/private/tmp`.
 2. **Do not change code in this repo.** Builders work in their own clone under `$W/work/`. You join finished patches in one more clone, `$W/work/joined`. The Claude manager checks and merges later. In the repo you edit only the "Shift log" below. (Shift 2 obeyed this rule and left `$W/patches/joined_shift2.patch` for the Claude manager to merge.)
 3. No commit, no push, no upload, no cluster or cloud job. (Docs-only handoff commit and push on 2026-12-25 was explicitly approved by the owner.)
@@ -52,13 +57,16 @@ The other files in that folder belong to finished tasks. Do not run them.
 | European runner, rain and self-shading, Windows start package | merged; `joined_eu160_v2` 160/160 ok (159/160 byte-identical to `$K/ref160/`, 1 Madrid home `-0.000138 kWh` from `it>=100` progressive damping); **real card test on Colab confirmed `-0.0001 %` vs CPU** |
 | Small-building systems (T25c to T25e), roof sun, wall fixes in builder | merged |
 | Large-building systems (T26c), chiller start rule (T26f, FINDING 306), water heat pump (T26e) | merged (`d7c6b7c93`) |
-| Room moisture, sizing, FanCoil, PTAC (`T26g`) + IMP engine fixes (F1–F4, F11, defrost `!met`, `Zone` `Multiplier`) | **built & audited PASS in `$W/patches/joined_shift2.patch`** (unmerged); `VALIDATED_KINDS = ("wshp", "fancoil", "ptac")` all enabled and passing |
-| Air-sealing measure, water heating (incl. F8 EP 23.1 `DeadBandDeltaTemp=0.5 C` + `MaxCycles` cap), refrigeration, scoring (`T25f` + `fix_dhw` + F6) | **built & audited PASS in `$W/patches/joined_shift2.patch`** (`$K/score_us.py` also updated to fail on NaN, backup `$K/score_us.py.bak`) |
-| U.S. run tools, Windows scripts, restart code-hash fingerprinting, finiteness checks, speed benchmark (`T28b` + `fix_tools` F5/F7/F10) | **built & audited PASS in `$W/patches/joined_shift2.patch`**; Mac CPU estimate for all 65,112 U.S. cases = **47.0 CPU-h mean** (45.8 median); real Windows `.ps1/.bat` and NVIDIA CUDA/CuPy execution still untested (needs 5–10 min smoke test on Windows) |
-| U.S. file-repair tool (`T28c` + `fix_tools` F9) | **built & audited PASS in `$W/patches/joined_shift2.patch`**; `dev928` dry run 927/928 ok, 1 error (`way_381805699`, withheld/unlinked). Tiny-room sliver proposal (`<2.0 m2`, 15 dev rooms, E+ crash on `WAY/472961090_F1_PERIM5` `0.84 m2`) awaits owner decision |
+| Room moisture, sizing, FanCoil, PTAC (`T26g`) + IMP engine fixes (F1–F4, F11, defrost `!met`, `Zone` `Multiplier`) | **audited, merged, committed**; `VALIDATED_KINDS = ("wshp", "fancoil", "ptac")` all enabled and passing |
+| Air-sealing measure, water heating (incl. F8 EP 23.1 `DeadBandDeltaTemp=0.5 C` + `MaxCycles` cap), refrigeration, scoring (`T25f` + `fix_dhw` + F6) | **audited, merged, committed** (`$K/score_us.py` also updated to fail on NaN, backup `$K/score_us.py.bak`) |
+| U.S. run tools, Windows scripts, restart code-hash fingerprinting, finiteness checks, speed benchmark (`T28b` + `fix_tools` F5/F7/F10) | **audited, merged, committed**; Mac CPU estimate for all 65,112 U.S. cases = **47.0 CPU-h mean** (45.8 median); real Windows `.ps1/.bat` and NVIDIA CUDA/CuPy execution still untested (needs 5–10 min smoke test on Windows) |
+| U.S. file-repair tool (`T28c` + `fix_tools` F9) | **audited, merged, committed**; `dev928` dry run 927/928 ok, 1 error (`way_381805699`, withheld/unlinked). Tiny-room sliver proposal (`<2.0 m2`, 15 dev rooms, E+ crash on `WAY/472961090_F1_PERIM5` `0.84 m2`) awaits owner decision |
 | Code reviews | 2026-12-24 engine review (`RESULT_IMP_engine-code-review_2026-12-24.md`) resolved/refuted; 2026-12-25 Shift 2 build review (`RESULT_IMP_shift2-build-review_2026-12-25.md`, 11 findings + 3 carry-overs) **all fixed and re-verified PASS** |
-| T27 full development check (`dev928_v2` + `dev200_measures_v2`) | **ALL PASS in `$W/work/joined`** |
-| Merge into `$R`, CP-10 held-out check (`--final`), full 8,823-file repair, `gpu-runs` refresh, Windows smoke test, full runs | **next, in this order (for Claude manager)** |
+| T27 full development check (`dev928_v2` + `dev200_measures_v2`) | **ALL PASS**, recounted by the Claude manager from the raw rows |
+| Audit and merge into `$R` | **done, committed and pushed 2026-12-25** (owner approved) |
+| CP-10 held-out check, 935 baselines | **PASS on every gated line** |
+| CP-10 held-out check, 200 buildings x 7 measures | **PASS**, largest gap 0.006 percentage points |
+| Repair of all 8,823 files, `gpu-runs` refresh, Windows smoke test, full runs | not started; CP-10 has passed, so they may start after the owner decisions below |
 
 ### Verified numbers (Shift 2 joined build in `$W/work/joined`, development buildings, against EnergyPlus)
 - `dev928_v2` (`$W/out/dev928_v2/all.csv`, 928/928, 0 NaN): heating `13.43/13.59 (-1.2% PASS)`, cooling `19.17/19.01 (+0.8% PASS)`, fans `23.95/24.00 (-0.2% PASS)`, pumps `4.71/4.70 (+0.4% PASS)`, total **`166.27/166.31 (-0.0% PASS)`**, median `0.2%`, worst `5.1%`; all `n>=30` archetypes & system types PASS; WSHP (`n=17`) `-0.1%`, FanCoil (`n=8`) `+0.0%`, PTAC (`n=1`) `+0.3%`, Warehouse `-0.7%`.
@@ -68,12 +76,30 @@ The other files in that folder belong to finished tasks. Do not run them.
 - `joined_eu160_v2` (`$W/out/joined_eu160_v2/`, 160/160): 159/160 byte-identical to `$K/ref160/`, 1 Madrid home `-0.000138 kWh` (`-3.8e-9` rel).
 - Pytest (excl. `test_windows_setup.py`, with `ENERGYPLUS_PATH`): `250 passed, 1 warning`; 10/10 new regression tests fail on `shift2_v1`.
 
+### CP-10 held-out result, part 1: 935 baselines (2026-12-25, engine / EnergyPlus, kWh/m2)
+- 935 of 935 rows, 0 blank, 0 not covered, 0 warnings. File `$O/baseline.csv`, score `$O/score_baseline.txt`.
+- Pooled: heating 14.17/14.31 (-1.0 %), cooling 20.81/20.60 (+1.0 %), fans 25.35/25.40 (-0.2 %), pumps 5.31/5.26 (+0.8 %), total 177.93/177.85 (+0.0 %). **PASS**.
+- Median building error 0.19 %. Worst 5.34 % (`way_947439653`, RetailStandalone), the only one over 5 %. **PASS**.
+- Every type and system with 30 or more buildings: **PASS**. Largest gap: OpenUBEMUnknown heating -3.6 % (53 buildings).
+- Outside 10 % but too few buildings to be judged, report them anyway: supermarket (1) heating 0.19/7.94, cooling +21.1 %, fans +31.6 %, total +4.5 % (known open item); small hotel, PTAC (2) heating 13.27/11.74, +13.1 %, total +1.2 % (**new, cause not looked at**); warehouse (5) heating 0.88/1.01, -12.5 %, total -0.7 %.
+
+### CP-10 held-out result, part 2: 7 measures (2026-12-25)
+- 1,400 of 1,400 rows (200 buildings x 7 measures), 0 blank, 0 not covered, 0 warnings. Pooled saving, engine / EnergyPlus, %: infiltration 0.224/0.223, lighting 3.196/3.198, lighting+infiltration 3.422/3.423, lighting+setback 3.212/3.219, lighting+setback+infiltration 3.438/3.443, setback 0.016/0.019, setback+infiltration 0.240/0.242. Largest gap 0.006 percentage points (limit 1). No building type has a wrong sign, checked without tolerance. **PASS**.
+- 8 of the 200 buildings, all small offices with `LightingLevel` lights, are more than 1 point off in the four lighting cells: EnergyPlus key 0 %, engine 5.6 to 14.4 %. This is the known scope rule. Small offices together: lighting saving 11.33 % against 10.70 %.
+- Limits: processor code only, not the graphics card. The setback saving is so small that the 1-point line says little about it.
+
+### Corrections to the Shift 2 report
+- Lighting measure: the difference concerns 8 of the 200 development buildings (31 of 147 small offices), not 3, and does not come from an old answer key. The official measure skips offices whose lights are given as `LightingLevel` (`openubem/scenarios/measures.py:152`); the engine applies it to them (`openubem/gpusim/us_adapter.py:866`). It is a scope rule, not physics. It shows in the held-out results too.
+- Supermarket heating is about half of EnergyPlus or less, hidden by a good total. Likely cause, not proven: the cold from refrigerated cases does not reach the room. 5 of 8,139 buildings.
+- `db2a6dab…` for `run_us_windows.bat` is the git blob id; the file SHA-1 is `ee75c1ae…`. The file is fine.
+- Not rechecked by the Claude manager: the 160 European homes. Not tested: the graphics-card code after the merge (no NVIDIA card on the Mac).
+
 ### Next actions, in order
-1. Audit `$W/patches/joined_shift2.patch` (29 files, `$W/work/joined`) and merge into `$R` (`roof-sun-fix-2026-12`). Note `.gitattributes` marks `scripts/gpusim/run_us_windows.bat` binary: apply with `git apply --exclude=scripts/gpusim/run_us_windows.bat` and copy `run_us_windows.bat` verbatim from `$W/work/joined` (SHA-1 `db2a6dab3d67aa70b68dd1fb455436be9d6de064`). Run targeted tests in `$R`, update `PLAN_paper-improvement-implementation-2026-10-21.md` and `OpenUBEM_debug_References.md` (close FINDING 307 + air-sealing entry), and commit when owner approves.
-2. Freeze the merged code and run the one-time **CP-10 held-out check (`--final`)** against `half == 'heldout'` in `$K/us_key.csv` (using unchanged inward-wall `idfs.tar.zst` matching the key).
-3. Ask owner for decision on `t28c` tiny-room slivers (`<2.0 m2` or min width `<0.5 m` in `zoning.py`; 15 dev rooms `<2.0 m2`, E+ crash on `WAY/472961090_F1_PERIM5` `0.84 m2`).
-4. After CP-10 passes, repair all 8,823 U.S. files with `scripts/gpusim/repair_us_idfs.py` into a **new** archive (keep original `idfs.tar.zst` untouched), check any `status=error` stems (known dev: `way_381805699`), and refresh branch `gpu-runs`.
-5. Transfer to Windows workstation/laptop: run a 5–10 min Windows PowerShell + CUDA/CuPy smoke test (and test `run_chunk_days=365` on GPU vs multi-core CPU; `t28b` Task 6 measured **47.0 CPU-h mean** on Mac for all 65,112 U.S. cases) before launching the full U.S. (65,112 cases) and EU (5,887 homes) runs.
+1. Done 2026-12-25: merged code and docs committed and pushed.
+2. Owner decisions still open: (a) tiny rooms under 2.0 m2 or narrower than 0.5 m, best settled before the file repair (15 development rooms; EnergyPlus crash on `WAY/472961090_F1_PERIM5`, 0.84 m2); (b) lighting measure on all offices or only where the official rule applies it (manager recommends all offices), needed before the full U.S. run.
+3. Repair all 8,823 U.S. files with `scripts/gpusim/repair_us_idfs.py` into a **new** archive (original `idfs.tar.zst` untouched), check every `status=error` file (known: `way_381805699`), refresh branch `gpu-runs`.
+4. On the Windows machine: 5 to 10 minute smoke test of the PowerShell scripts and the card, with `run_chunk_days=365` compared to the processor. Mac estimate for all 65,112 U.S. cases: 47.0 CPU-hours. Then the full U.S. run and the 5,887 European homes.
+5. Optional: look at small hotel (PTAC) heating, on development buildings only.
 
 ### Shift log (append here: time, task, what was measured, where the files are, what is left)
 - 2026-12-24, late evening, Claude: shift prepared. All Claude helpers have stopped.
@@ -96,6 +122,9 @@ The other files in that folder belong to finished tasks. Do not run them.
   - **`dev200_measures_v2`** (5,316s): **`1,400/1,400 matched dev, NOT COVERED 0, NAN ROWS 0, 0 warnings`**; pooled total savings vs EP key (limit `<= 1.0 pp`, max `|diff| 0.007 pp` PASS): `infiltration +0.227/+0.225 (+0.002pp)`, `lighting +2.771/+2.773 (-0.003pp)`, `lighting+infiltration +2.999/+3.001 (-0.001pp)`, `lighting+setback +2.789/+2.795 (-0.007pp)`, `lighting+setback+infiltration +3.017/+3.021 (-0.004pp)`, `setback +0.018/+0.021 (-0.003pp)`, `setback+infiltration +0.244/+0.245 (-0.000pp)`.
   - Left (owner/Claude handoff): merge & commit `$W/patches/joined_shift2.patch` into `$R`, run one-time CP-10 held-out check (`--final`), decide `t28c` tiny-room `<2.0 m2` sliver proposal, repair full 8,823-file archive into new dir, refresh `gpu-runs`, run 5–10 min Windows/CUDA smoke test before full U.S. run.
 - 2026-12-25 10:45Z, Shift 2 handoff (owner-approved docs-only commit & push): updated START HERE, task state, verified numbers, next actions, Git section, and Claude memory (`MEMORY.md`, `gpu-rust-all-runs-decision.md`); committed & pushed the 3 IMP docs (`PROMPT_MANAGER_paper-improvement_2026-12-24.md`, `PROMPT_IMP_shift2-build-review_2026-12-25.md`, `RESULT_IMP_shift2-build-review_2026-12-25.md`) to `origin/roof-sun-fix-2026-12`. Shift 2 code stays unmerged in `$W/patches/joined_shift2.patch` for the Claude manager.
+- 2026-12-25 13:45Z, Claude manager: audit PASS, 29 of 29 files merged into `$R` identical to the tested copy; own recount of 928 development buildings matches the shift report; merged code repeated on 10 buildings, difference 0.0. Tests, 39 files run one by one: only the known failures above, plus `test_repair_us_idfs` 6 and `test_us_interior_walls` 8 that need an EnergyPlus path and pass with it. CP-10 frozen and started 11:18Z; baselines PASS; measures running. Nothing committed.
+- 2026-12-25 13:50Z, Claude manager: CP-10 measures finished 13:41Z, 1,400/1,400, PASS. CP-10 complete: PASS. Result in the plan, section 8. Nothing committed.
+- 2026-12-25, Claude manager: 29 of 29 merged files checked again, identical to the tested copy; owner approved commit and push. Next: owner decision on tiny rooms, then the file repair.
 
 ### Kit (`$K`)
 - `us_key.csv` answer key; `us/` building files (unchanged, walls inward: right for all checks against the key); `dev200.txt`, `large60.txt`, `dev928.txt`; `run_us.sh`, `score_us.py`.
@@ -152,7 +181,7 @@ The other files in that folder belong to finished tasks. Do not run them.
 
 ## Git
 
-- **2026-12-25 Shift 2 handoff docs** (`PROMPT_MANAGER_paper-improvement_2026-12-24.md`, `PROMPT_IMP_shift2-build-review_2026-12-25.md`, `RESULT_IMP_shift2-build-review_2026-12-25.md`) committed and pushed to `origin/roof-sun-fix-2026-12` (owner approved). The Shift 2 code (`$W/patches/joined_shift2.patch`, 29 files) stays unmerged for the Claude manager to merge and commit by explicit pathspecs only: `openubem/gpusim`, `scripts/gpusim`, `tests/gpusim`, `tests/test_us_interior_walls.py`, the plan, this prompt, the debug references. Not ours, leave out: `openubem/outputs/gpusim_m1_cells.csv`, `gpusim_m2_stage_b.csv`, `gpusim_m3_cells.csv`, `s3_campaign` outputs, and the European manager prompt. Never bare `git status` or `git diff` at the repo root.
+- **2026-12-25 Shift 2 handoff docs** (`PROMPT_MANAGER_paper-improvement_2026-12-24.md`, `PROMPT_IMP_shift2-build-review_2026-12-25.md`, `RESULT_IMP_shift2-build-review_2026-12-25.md`) committed and pushed to `origin/roof-sun-fix-2026-12` (owner approved). The Shift 2 code was committed and pushed the same day (owner approved). For later commits use explicit pathspecs only: `openubem/gpusim`, `scripts/gpusim`, `tests/gpusim`, `tests/test_us_interior_walls.py`, the plan, this prompt, the debug references. Not ours, leave out: `openubem/outputs/gpusim_m1_cells.csv`, `gpusim_m2_stage_b.csv`, `gpusim_m3_cells.csv`, `s3_campaign` outputs, and the European manager prompt. Never bare `git status` or `git diff` at the repo root.
 - All December work of this arc and of the European 3D arc was committed and pushed on 2026-12-23, at the owner's request, on the branch `roof-sun-fix-2026-12` (not merged into `main` yet).
 - Left out on purpose, and to be left out of later commits too: `openubem/outputs/3D/eu_mesh/` (local check files; the Cape Town one is internal data, and git does not ignore the folder) and the Gmail PDF in `docs/examples/` (private mail; the repo is public).
 
