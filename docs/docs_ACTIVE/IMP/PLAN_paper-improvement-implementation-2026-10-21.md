@@ -1033,3 +1033,13 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **No compiler needed on Windows:** the processor library was cross-built with Zig 0.17.1 and is copied to `%USERPROFILE%\.cache\openubem\gpusim_host` as `libgeneral_host_3ce217ed4fe7738d.so`. The name is a hash of the kernel source: rebuild the library whenever the kernel in `gpu-runs` changes.
 - **Test status (Mac):** from a fresh extract of `OU.zip`, download and simulation pass, 24 of 24 cases, worst difference 0.000 %. The installation step was replaced by the Mac's own `.venv` (see the error reference: `pyproj`). Windows packages: all install for win_amd64 in a dry folder on the Mac.
 - **Not tested:** anything on Windows, including the wheel, the library and `--card`.
+
+#### T28 workflow for the full runs — owner decision 2026-12-25 (replaces "send the log / window text before going on")
+The owner runs the laptop test and the workstation runs alone, and sends only the final results to Claude.
+1. **Laptop:** extract `OU.zip` to `C:\OU`, run `py test_laptop.py`. Go on only with "ALL TESTS PASSED". Otherwise use `TEST_PROMPT.md`.
+2. **Transfer:** copy `C:\OU\OpenUBEM` to the workstation as `C:\OpenUBEM`; bring `openubem_transfer.zip` (344 MB) from the Mac by OneDrive or USB and unpack it there (`START_HERE.txt`).
+3. **Workstation, U.S.:** `run_us_windows.bat`. It runs 40 buildings and compares them with the Mac. Type "yes" only with "Verdict: good". Otherwise do not start the full run and send Claude the window text. Full run: 65,088 cases, 8,136 buildings.
+4. **Workstation, Europe:** `run_eu_windows.bat`, same rule after its sample. Full run: 5,887 homes.
+5. **If a run stops:** start the same file again; it continues.
+6. **Results to Claude:** `C:\OpenUBEM\us_results` and `C:\OpenUBEM\eu_results`, zipped, by OneDrive or USB.
+- **Claude's check on arrival:** case and building counts against `cases.csv` and the 24 left-out cases; every line of `not_ok.csv`; the 40-building sample against `us_idfs/sample40_reference.csv`; card speed (the U.S. run uses `run_chunk_days=1`; 365 was not compared before the run). Only then use any number.
