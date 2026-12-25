@@ -1017,3 +1017,11 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Test status:** `test_windows_package.py` 27 passed (manager rerun); both scripts parse in PowerShell 7.7.1. `test_windows_setup.py` needs a card.
 - **Not tested:** nothing has run on Windows yet, and the wheel has not been loaded. The 40-building sample on the workstation is the first real test.
 - **Open:** the U.S. `run` command uses `run_chunk_days=1` on the card; compare the speed with 365 on the workstation.
+
+#### T28e addition — Download script for the Windows laptop — completed 2026-12-25 (owner request)
+- **Artifacts (outside the repo):** `~/openubem_windows_transfer_2026-12-25/OpenUBEM/` with `get_openubem.py` and `FIX_PROMPT.md`; the same folder zipped as `~/Desktop/OpenUBEM_download.zip`, which the owner mails to the laptop.
+- **What it does:** downloads the branch `gpu-runs` (3.8 MB) from GitHub with standard Python only and unpacks it into its own folder (376 files, about 13 MB). That folder is then copied to the workstation as `C:\OpenUBEM`. `--again` downloads and replaces it. `FIX_PROMPT.md` is a repair prompt for an AI assistant on the laptop, with a manual PowerShell route.
+- **Test status (Mac, real download):** first run, repeat run, `--again` and a folder name with a space work; a wrong address stops with a clear message after 3 tries. Files are identical to the branch clone.
+- **Not in the branch:** `tests/gpusim/fixtures/us_vav_samples.npz` (ignored by `*.npz`), so `test_us_vav.py` cannot read it there. No run script uses it.
+- **Data stays off GitHub:** `openubem_transfer.zip` (344 MB) goes from the Mac to the workstation by OneDrive or USB.
+- **Not tested:** the script on Windows.
