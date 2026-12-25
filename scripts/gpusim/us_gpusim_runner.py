@@ -1909,7 +1909,16 @@ def _case_energy_from_sim(
         )
         if not bool(np.all(np.isfinite(raw_slice))):
             zone_temp_nonfinite = True
-    other = compute_other_energy(raw_idf_text, weather_hr, zone_temps_c=z_temps)
+    z_rh = None
+    if res.zone_case_rh_pct is not None:
+        z_rh = {
+            res.zone_names[zi]: np.asarray(res.zone_case_rh_pct[zi], dtype=np.float64)
+            for zi in range(z_start, z_end)
+            if np.isfinite(res.zone_case_rh_pct[zi]).all()
+        } or None
+    other = compute_other_energy(
+        raw_idf_text, weather_hr, zone_temps_c=z_temps, zone_rh_pct=z_rh
+    )
     oe = other.to_eui_dict(area)
     total_eui = _total_eui_kwh_m2(heating_eui, cooling_eui, fans_eui, pumps_eui, oe)
     hvac_eui_nonfinite = (covered or cop_fallback) and any(

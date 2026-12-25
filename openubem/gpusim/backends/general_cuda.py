@@ -260,6 +260,11 @@ __global__ void gen_warmup_day_kernel(
     const float *zone_water_fix,
     int has_mult,
     const float *zone_mult,
+    int has_case,
+    const int *zone_case_offset,
+    const float *zone_case_par,
+    const float *zone_case_hr,
+    float *zone_case_rh,
     int *unconverged_steps
 ) {
     int b = (int)(blockIdx.x * blockDim.x + threadIdx.x);
@@ -300,7 +305,7 @@ __global__ void gen_warmup_day_kernel(
             zone_temp_rec, &max_t, &min_t, &max_h,
             has_sys, zone_sys, zone_sys_out, has_water, zone_water,
             has_water_fix, zone_water_fix_offset, zone_water_fix,
-            has_mult, zone_mult, 0
+            has_mult, zone_mult, has_case, zone_case_offset, zone_case_par, zone_case_hr, zone_case_rh, 0
         );
     }
 
@@ -458,6 +463,11 @@ __global__ void gen_run_chunk_kernel(
     const float *zone_water_fix,
     int has_mult,
     const float *zone_mult,
+    int has_case,
+    const int *zone_case_offset,
+    const float *zone_case_par,
+    const float *zone_case_hr,
+    float *zone_case_rh,
     int *unconverged_steps
 ) {
     int b = (int)(blockIdx.x * blockDim.x + threadIdx.x);
@@ -494,7 +504,7 @@ __global__ void gen_run_chunk_kernel(
             zone_temp_rec, &d1, &d2, &d3,
             has_sys, zone_sys, zone_sys_out, has_water, zone_water,
             has_water_fix, zone_water_fix_offset, zone_water_fix,
-            has_mult, zone_mult, unconverged_steps ? unconverged_steps + b : 0
+            has_mult, zone_mult, has_case, zone_case_offset, zone_case_par, zone_case_hr, zone_case_rh, unconverged_steps ? unconverged_steps + b : 0
         );
     }
 }
@@ -528,7 +538,8 @@ __global__ void gen_run_chunk_kernel(
         zone_annual_kwh, zone_annual_cool_kwh, zone_temp_rec, \
         zone_step_a, zone_step_b, &zone_del_t, \
         has_sys, zone_sys, zone_sys_out, has_water, zone_water, \
-        has_water_fix, zone_water_fix_offset, zone_water_fix, has_mult, zone_mult \
+        has_water_fix, zone_water_fix_offset, zone_water_fix, has_mult, zone_mult, \
+        has_case, zone_case_offset, zone_case_par, zone_case_hr, zone_case_rh \
     )
 
 __global__ void gen_zone_block_kernel(
@@ -682,6 +693,11 @@ __global__ void gen_zone_block_kernel(
     const float *zone_water_fix,
     int has_mult,
     const float *zone_mult,
+    int has_case,
+    const int *zone_case_offset,
+    const float *zone_case_par,
+    const float *zone_case_hr,
+    float *zone_case_rh,
     int *unconverged_steps
 ) {
     __shared__ int unconverged_at[256];
@@ -746,7 +762,8 @@ __global__ void gen_zone_block_kernel(
                             zone_step_a, zone_step_b, &zone_del_t,
                             has_sys, zone_sys, zone_sys_out, has_water, zone_water,
                             has_water_fix, zone_water_fix_offset, zone_water_fix,
-                            has_mult, zone_mult
+                            has_mult, zone_mult,
+                            has_case, zone_case_offset, zone_case_par, zone_case_hr, zone_case_rh
                         );
                         if (!(zone_del_t <= GEN_MAX_DEL_T)) unconverged_at[slot] = tick;
                     }
@@ -871,6 +888,18 @@ class GeneralSimResult:
     hourly_tower_j: np.ndarray | None = None
     bldg_hvac_covered: np.ndarray | None = None
     unconverged_steps: np.ndarray | None = None
+    zone_case_rh_pct: np.ndarray | None = None        # [Z, 8760] %, NaN without cases
+
+
+def zone_case_rh(batch: GeneralBatch, case_rh: np.ndarray | None) -> np.ndarray | None:
+    """Hourly room relative humidity seen by the refrigerated cases, per zone."""
+    if case_rh is None:
+        return None
+    out = np.full((batch.n_zones_total, 8760), np.nan, dtype=np.float32)
+    off = batch.zone_case_offset
+    for z in np.flatnonzero(np.diff(off) > 0):
+        out[z] = case_rh[off[z]]
+    return out
 
 
 def _pack_site_weather_gpu(sites: list[WeatherSeries]):
@@ -1089,6 +1118,8 @@ def run_general_cuda(
         batch.zone_water_fix is not None and batch.zone_water_fix_offset is not None
     )
     has_mult = batch.zone_multiplier is not None
+    has_case = batch.zone_case_offset is not None
+    g_case_rh = cp.zeros((batch.zone_case_par.shape[0], 8760), dtype=cp.float32) if has_case else cp.zeros(1, dtype=cp.float32)
     g_unconv = cp.zeros(b_size, dtype=cp.int32)
     g_sys = (
         np.int32(1 if has_sys else 0),
@@ -1101,6 +1132,11 @@ def run_general_cuda(
         cp.asarray(batch.zone_water_fix) if has_water_fix else cp.zeros(1, dtype=cp.float32),
         np.int32(1 if has_mult else 0),
         cp.asarray(batch.zone_multiplier) if has_mult else cp.zeros(1, dtype=cp.float32),
+        np.int32(1 if has_case else 0),
+        cp.asarray(batch.zone_case_offset) if has_case else cp.zeros(1, dtype=cp.int32),
+        cp.asarray(batch.zone_case_par) if has_case else cp.zeros(1, dtype=cp.float32),
+        cp.asarray(batch.zone_case_hr) if has_case else cp.zeros(1, dtype=cp.float32),
+        g_case_rh,
         g_unconv,
     )
 
@@ -1260,4 +1296,5 @@ def run_general_cuda(
         annual_cooling_kwh=ann_cool_kwh,
         zone_annual_cool_kwh=z_cool_kwh,
         unconverged_steps=g_unconv.get().astype(np.int32),
+        zone_case_rh_pct=zone_case_rh(batch, g_case_rh.get() if has_case else None),
     )

@@ -132,6 +132,8 @@ GENERAL_ALLOWED_OBJECT_TYPES: frozenset[str] = frozenset(
         "ZONEHVAC:EQUIPMENTLIST",
         "ZONEHVAC:IDEALLOADSAIRSYSTEM",
         "OPENUBEM:ZONEOUTDOORAIR",
+        "OPENUBEM:ZONEREFRIGERATIONCASE",
+        "OPENUBEM:REFRIGERATIONCASECURVE",
         "OPENUBEM:SOLARMETHOD",
         "OPENUBEM:ZONESKINLOSS",
         "OPENUBEM:ZONENOCOOLING",
@@ -439,6 +441,9 @@ class GeneralBatch:
     zone_latent_hr: np.ndarray | None = None
     zone_water_fix_offset: np.ndarray | None = None
     zone_water_fix: np.ndarray | None = None
+    zone_case_offset: np.ndarray | None = None
+    zone_case_par: np.ndarray | None = None
+    zone_case_hr: np.ndarray | None = None
     zone_multiplier: np.ndarray | None = None
 
 
@@ -588,6 +593,7 @@ def zone_hour_inputs(batch: GeneralBatch) -> np.ndarray | None:
         batch.zone_water is None
         and batch.zone_people is None
         and batch.zone_latent_hr is None
+        and batch.zone_case_offset is None
     ):
         return None
     out = np.zeros((batch.n_zones_total, 8760, ZONE_HOUR_STRIDE), dtype=np.float32)
@@ -658,6 +664,17 @@ def _sizing_calendar(batch: GeneralBatch) -> dict[str, np.ndarray]:
             for fi in range(f0, f1):
                 wfix[fi] = batch.zone_water_fix[fi][hours]
         out["zone_water_fix"] = wfix
+    if batch.zone_case_hr is not None:
+        case_hr = batch.zone_case_hr.copy()
+        for z, days in enumerate(shift):
+            if days == 0:
+                continue
+            source = np.arange(365) + int(days)
+            source[source >= 365] -= 7
+            hours = (source[:, None] * 24 + np.arange(24)).ravel()
+            for ci in range(int(batch.zone_case_offset[z]), int(batch.zone_case_offset[z + 1])):
+                case_hr[ci] = batch.zone_case_hr[ci][hours]
+        out["zone_case_hr"] = case_hr
     return out
 
 
@@ -1476,6 +1493,12 @@ def _compile_one_general_building(
         zd["min_cool_supply_t"] = 13.0
 
     # Internal gains: OtherEquipment, ElectricEquipment, GasEquipment, Lights, People
+    from openubem.gpusim.us_case_credit import build_zone_cases
+
+    for zkey, cases in build_zone_cases(by_type, objects, search_dirs).items():
+        if zkey in zone_key_to_local:
+            zones_data[zone_key_to_local[zkey]]["cases"] = cases
+
     def _add_equip_gain(
         obj: ParsedIdfObject,
         zone_f: int,
@@ -2263,6 +2286,16 @@ def pack_compiled_general_buildings(
             zone_water_fix_offset[z + 1] = cursor
         zone_water_fix = np.ascontiguousarray(np.stack(chunks, axis=0), dtype=np.float32)
 
+    zone_case_offset = None
+    zone_case_par = None
+    zone_case_hr = None
+    case_lists = [zd.get("cases", []) for item in compiled for zd in item["zones"]]
+    if any(case_lists):
+        zone_case_offset = np.zeros(z_total + 1, dtype=np.int32)
+        zone_case_offset[1:] = np.cumsum([len(cl) for cl in case_lists])
+        zone_case_par = np.stack([par for cl in case_lists for par, _ in cl], axis=0)
+        zone_case_hr = np.stack([hrs for cl in case_lists for _, hrs in cl], axis=0)
+
     zone_sys = None
     zone_sys_info = [zd["sys"] for item in compiled for zd in item["zones"]]
     for info in zone_sys_info:
@@ -2292,6 +2325,9 @@ def pack_compiled_general_buildings(
         zone_latent_hr=zone_latent_hr,
         zone_water_fix_offset=zone_water_fix_offset,
         zone_water_fix=zone_water_fix,
+        zone_case_offset=zone_case_offset,
+        zone_case_par=zone_case_par,
+        zone_case_hr=zone_case_hr,
         zone_multiplier=zone_multiplier,
         zone_sizing_day_shift=np.asarray(
             [

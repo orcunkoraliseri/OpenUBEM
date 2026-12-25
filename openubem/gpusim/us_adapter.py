@@ -670,6 +670,23 @@ def expose_us_roofs(text: str) -> tuple[str, int]:
     return "".join(pieces), changed
 
 
+def _zone_refrigeration_case_blocks(objects: list[ParsedIdfObject]) -> list[str]:
+    """Carry the refrigerated cases and their latent curves past the strip step."""
+    cases = [o for o in objects if o.obj_type == "REFRIGERATION:CASE"]
+    if not cases:
+        return []
+    wanted = {_field(o, 11).casefold() for o in cases}
+    blocks = [
+        _format_idf_object("OpenUBEM:ZoneRefrigerationCase", o.fields) for o in cases
+    ]
+    blocks.extend(
+        _format_idf_object("OpenUBEM:RefrigerationCaseCurve", [o.raw_type, *o.fields])
+        for o in objects
+        if o.obj_type.startswith("CURVE:") and _field(o, 0).casefold() in wanted
+    )
+    return blocks
+
+
 def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
     """Strip HVAC, DHW and generation objects and emit IdealLoads per zone.
 
@@ -805,6 +822,7 @@ def adapt_us_idf_for_gpusim(idf_text: str) -> tuple[str, dict[str, int]]:
     kept_blocks.extend(_vav_blocks(objects))
     kept_blocks.extend(_unit_blocks(objects))
     kept_blocks.extend(_zone_water_blocks(objects))
+    kept_blocks.extend(_zone_refrigeration_case_blocks(objects))
     if any(o.obj_type == "WINDOWMATERIAL:SIMPLEGLAZINGSYSTEM" for o in objects):
         kept_blocks.append(_format_idf_object("OpenUBEM:SolarMethod", ["EnergyPlus"]))
 

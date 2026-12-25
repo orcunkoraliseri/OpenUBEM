@@ -96,9 +96,9 @@ The other files in that folder belong to finished tasks. Do not run them.
 
 ### Next actions, in order
 1. Done 2026-12-25: merged code and docs committed and pushed.
-2. Owner decisions still open: (a) tiny rooms under 2.0 m2 or narrower than 0.5 m, best settled before the file repair (15 development rooms; EnergyPlus crash on `WAY/472961090_F1_PERIM5`, 0.84 m2); (b) lighting measure on all offices or only where the official rule applies it (manager recommends all offices), needed before the full U.S. run.
-3. Repair all 8,823 U.S. files with `scripts/gpusim/repair_us_idfs.py` into a **new** archive (original `idfs.tar.zst` untouched), check every `status=error` file (known: `way_381805699`), refresh branch `gpu-runs`.
-4. On the Windows machine: 5 to 10 minute smoke test of the PowerShell scripts and the card, with `run_chunk_days=365` compared to the processor. Mac estimate for all 65,112 U.S. cases: 47.0 CPU-hours. Then the full U.S. run and the 5,887 European homes.
+2. Owner decided 2026-12-25 (plan, end of section 8): join tiny rooms (T28d, building in `$W/work/t28d`); lighting measure on all offices; supermarket heating: DONE (T26h, FINDING 308, both supermarkets pass, card checked on Colab T4). If T28d passes: commit, push and start step 3 without asking.
+3. Repair all 8,811 U.S. files (8,823 also counted weather files and folders) with `scripts/gpusim/repair_us_idfs.py` into a **new** archive (original `idfs.tar.zst` untouched), check every `status=error` file (known: `way_381805699`), refresh branch `gpu-runs`.
+4. No Concordia VPN and no Speed (owner). Prepare one complete Windows package; the owner moves it to the University of Bath workstation. There: 5 to 10 minute smoke test of the PowerShell scripts and the card, with `run_chunk_days=365` compared to the processor. Mac estimate for all 65,112 U.S. cases: 47.0 CPU-hours. Then the full U.S. run and the 5,887 European homes.
 5. Optional: look at small hotel (PTAC) heating, on development buildings only.
 
 ### Shift log (append here: time, task, what was measured, where the files are, what is left)
@@ -124,6 +124,7 @@ The other files in that folder belong to finished tasks. Do not run them.
 - 2026-12-25 10:45Z, Shift 2 handoff (owner-approved docs-only commit & push): updated START HERE, task state, verified numbers, next actions, Git section, and Claude memory (`MEMORY.md`, `gpu-rust-all-runs-decision.md`); committed & pushed the 3 IMP docs (`PROMPT_MANAGER_paper-improvement_2026-12-24.md`, `PROMPT_IMP_shift2-build-review_2026-12-25.md`, `RESULT_IMP_shift2-build-review_2026-12-25.md`) to `origin/roof-sun-fix-2026-12`. Shift 2 code stays unmerged in `$W/patches/joined_shift2.patch` for the Claude manager.
 - 2026-12-25 13:45Z, Claude manager: audit PASS, 29 of 29 files merged into `$R` identical to the tested copy; own recount of 928 development buildings matches the shift report; merged code repeated on 10 buildings, difference 0.0. Tests, 39 files run one by one: only the known failures above, plus `test_repair_us_idfs` 6 and `test_us_interior_walls` 8 that need an EnergyPlus path and pass with it. CP-10 frozen and started 11:18Z; baselines PASS; measures running. Nothing committed.
 - 2026-12-25 13:50Z, Claude manager: CP-10 measures finished 13:41Z, 1,400/1,400, PASS. CP-10 complete: PASS. Result in the plan, section 8. Nothing committed.
+- 2026-12-25, Claude manager: T26h audited, merged, committed. T28d audited except the EnergyPlus runs on the Mac (`$W/out/t28d_ep`); the join now runs after the walls are turned (`$W/out/t28d_on2`).
 - 2026-12-25, Claude manager: 29 of 29 merged files checked again, identical to the tested copy; owner approved commit and push. Next: owner decision on tiny rooms, then the file repair.
 
 ### Kit (`$K`)

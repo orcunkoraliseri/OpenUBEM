@@ -498,6 +498,81 @@ GPUSIM_FN void gen_zone_sz_sizing(
  * (coil_c includes the latent part coil_lat), flow_h/flow_c the supply air flow
  * the room load needs. A design flow of zero marks the sizing pass.
  */
+#define GEN_CASE_PAR_STRIDE 24
+#define GEN_CASE_HOUR_STRIDE 4
+
+GPUSIM_FN float gen_case_dew_point(float pw) {
+    float lo = -100.0f;
+    float hi = 100.0f;
+    for (int k = 0; k < 40; ++k) {
+        float mid = 0.5f * (lo + hi);
+        if (us_sz_psat(mid) < pw) lo = mid;
+        else hi = mid;
+    }
+    return 0.5f * (lo + hi);
+}
+
+GPUSIM_FN void gen_zone_case_credit(
+    int c0, int c1, int hr, int sph, int record, float t_z, float w_z, float pb,
+    GPUSIM_GLOBAL_CONST float *zone_case_par,
+    GPUSIM_GLOBAL_CONST float *zone_case_hr,
+    GPUSIM_GLOBAL float *zone_case_rh,
+    float *q_sen, float *q_lat
+) {
+    float pw = pb * GPUSIM_FMAX(w_z, 1.0e-5f) / (0.62198f + GPUSIM_FMAX(w_z, 1.0e-5f));
+    float rh = pw / us_sz_psat(t_z);
+    if (rh > 1.0f) rh = 1.0f;
+    if (rh < 0.01f) rh = 0.01f;
+    rh *= 100.0f;
+    float t_dp = gen_case_dew_point(pw);
+    if (record) zone_case_rh[(long long)c0 * 8760 + hr] += rh / (float)sph;
+    float sen = 0.0f;
+    float lat = 0.0f;
+    for (int c = c0; c < c1; ++c) {
+        GPUSIM_GLOBAL_CONST float *p = zone_case_par + (long long)c * GEN_CASE_PAR_STRIDE;
+        GPUSIM_GLOBAL_CONST float *s = zone_case_hr + ((long long)c * 8760 + hr) * GEN_CASE_HOUR_STRIDE;
+        if (!(s[0] > 0.0f)) continue;
+        float t_rated = p[0];
+        float rh_rated = p[1];
+        float t_case = p[2];
+        float light = s[1];
+        float credit = s[2];
+        float drip = s[3];
+        int as_type = (int)p[8];
+        float as_w = 0.0f;
+        if (as_type == 1) {
+            as_w = p[6];
+        } else if (as_type == 2) {
+            as_w = p[6] * GPUSIM_FMIN(1.0f, GPUSIM_FMAX(0.0f, 1.0f - (rh_rated - rh) / (rh_rated - p[9])));
+            as_w = GPUSIM_FMAX(p[10], as_w);
+        } else if (as_type == 3) {
+            as_w = p[6] * GPUSIM_FMIN(1.0f, GPUSIM_FMAX(0.0f, (t_dp - t_case) / (p[12] - t_case)));
+            as_w = GPUSIM_FMAX(p[10], as_w);
+        } else if (as_type == 4 && p[13] > 0.0f) {
+            float len = p[6];
+            as_w = (t_dp - t_z) * p[11] / 0.3169f + (t_dp - t_case) * p[11] / p[13];
+            as_w = GPUSIM_FMIN(len, GPUSIM_FMAX(p[10], as_w));
+        }
+        int lat_type = (int)p[14];
+        float ratio = p[15];
+        if (lat_type != 0) {
+            float x = (lat_type == 1) ? rh : t_dp;
+            x = GPUSIM_FMIN(GPUSIM_FMAX(x, p[19]), p[20]);
+            ratio = p[15] + x * (p[16] + x * (p[17] + x * p[18]));
+            ratio = GPUSIM_FMIN(GPUSIM_FMAX(ratio, p[21]), p[22]);
+        } else {
+            ratio = 1.0f - (rh_rated - rh) * p[15];
+        }
+        ratio = GPUSIM_FMAX(ratio, 0.0f);
+        float q_prime = p[3] * ((t_z - t_case) / (t_rated - t_case)) * credit;
+        float to_zone = 1.0f - p[23];
+        sen += (light * (1.0f - p[5]) + as_w * (1.0f - p[7]) - q_prime) * to_zone;
+        lat += -(p[4] * ratio * credit * (1.0f - drip)) * to_zone;
+    }
+    *q_sen = sen;
+    *q_lat = lat;
+}
+
 GPUSIM_FN void gen_zone_sys_step(
     GPUSIM_GLOBAL_CONST float *sys, int hr, float t_out,
     float t_mat, float w_z, float pb, float vol, float dt_sec,
@@ -511,7 +586,8 @@ GPUSIM_FN void gen_zone_sys_step(
     GPUSIM_GLOBAL float *state, float *pw,
     GPUSIM_GLOBAL_CONST float *water,
     GPUSIM_GLOBAL_CONST int *water_fix_off,
-    GPUSIM_GLOBAL_CONST float *water_fix
+    GPUSIM_GLOBAL_CONST float *water_fix,
+    float q_case_lat
 ) {
     float w_hist4[4] = {w_prev[0], w_prev[1], w_prev[2], w_prev[3]};
     if (water) {
@@ -540,6 +616,7 @@ GPUSIM_FN void gen_zone_sys_step(
         float act = water[6];
         float q_ppl_sen = (n_ppl > 0.0f) ? gen_people_sensible(t_mat, act) : 0.0f;
         float q_lat = water[7] + ((n_ppl > 0.0f) ? n_ppl * (act - q_ppl_sen) : 0.0f);
+        if (q_case_lat != 0.0f) q_lat += q_case_lat;
         float m_lat = q_lat / (US_SZ_HFG + US_SZ_CP_V * t_mat);
         q_gain_conv += q_water + water[5] * q_ppl_sen;
         w_hist4[0] += (m_water + m_lat) * dt_sec / (3.0f * m_zone);
@@ -968,6 +1045,11 @@ GPUSIM_FN void gen_step_building(
     GPUSIM_GLOBAL_CONST float *zone_water_fix,
     int has_mult,
     GPUSIM_GLOBAL_CONST float *zone_mult,
+    int has_case,
+    GPUSIM_GLOBAL_CONST int *zone_case_offset,
+    GPUSIM_GLOBAL_CONST float *zone_case_par,
+    GPUSIM_GLOBAL_CONST float *zone_case_hr,
+    GPUSIM_GLOBAL float *zone_case_rh,
     GPUSIM_GLOBAL int *unconverged_out
 ) {
     int z0 = zone_offset[b];
@@ -1324,6 +1406,16 @@ GPUSIM_FN void gen_step_building(
         float min_ct = zone_min_cool_sup_t[z];
         float vol = zone_volume[z];
 
+        float q_case_lat = 0.0f;
+        if (has_case && zone_case_offset[z + 1] > zone_case_offset[z]) {
+            float q_case_sen = 0.0f;
+            gen_zone_case_credit(
+                zone_case_offset[z], zone_case_offset[z + 1], hr, sph, !is_warmup, t_mat[z], w_zone[z], pb_site,
+                zone_case_par, zone_case_hr, zone_case_rh, &q_case_sen, &q_case_lat
+            );
+            q_gain_c += q_case_sen;
+        }
+
         float xm[4], wp[4];
         for (int k = 0; k < 4; ++k) { xm[k] = xmat[z * 4 + k]; wp[k] = w_prev[z * 4 + k]; }
 
@@ -1343,7 +1435,8 @@ GPUSIM_FN void gen_step_building(
             &coil_h, &coil_c, &coil_lat, &flow_h, &flow_c, sz_state, pw,
                     has_water ? zone_water + (long long)(z * 8760 + hr) * 8 : 0,
                     has_water_fix ? zone_water_fix_offset + z : 0,
-                    has_water_fix ? zone_water_fix : 0
+                    has_water_fix ? zone_water_fix : 0,
+                    q_case_lat
         );
 
         float ztav = zt_new;
@@ -1391,7 +1484,8 @@ GPUSIM_FN void gen_step_building(
                     &chs, &ccs, &cls, &fhs, &fcs, sz_state, pws_sub,
                     has_water ? zone_water + (long long)(z * 8760 + hr) * 8 : 0,
                     has_water_fix ? zone_water_fix_offset + z : 0,
-                    has_water_fix ? zone_water_fix : 0
+                    has_water_fix ? zone_water_fix : 0,
+                    q_case_lat
                 );
                 b_mat = zts; b_w = wns;
                 b_dsx[3] = b_dsx[2]; b_dsx[2] = b_dsx[1]; b_dsx[1] = b_dsx[0]; b_dsx[0] = b_mat;
@@ -1651,7 +1745,12 @@ GPUSIM_FN void gen_step_zone(
     GPUSIM_GLOBAL_CONST int *zone_water_fix_offset,
     GPUSIM_GLOBAL_CONST float *zone_water_fix,
     int has_mult,
-    GPUSIM_GLOBAL_CONST float *zone_mult
+    GPUSIM_GLOBAL_CONST float *zone_mult,
+    int has_case,
+    GPUSIM_GLOBAL_CONST int *zone_case_offset,
+    GPUSIM_GLOBAL_CONST float *zone_case_par,
+    GPUSIM_GLOBAL_CONST float *zone_case_hr,
+    GPUSIM_GLOBAL float *zone_case_rh
 ) {
     int b = zone_bldg_idx[z];
     int zs0 = zone_surf_offset[z];
@@ -2024,6 +2123,16 @@ GPUSIM_FN void gen_step_zone(
     float min_ct = zone_min_cool_sup_t[z];
     float vol = zone_volume[z];
 
+    float q_case_lat = 0.0f;
+    if (has_case && zone_case_offset[z + 1] > zone_case_offset[z]) {
+        float q_case_sen = 0.0f;
+        gen_zone_case_credit(
+            zone_case_offset[z], zone_case_offset[z + 1], hr, sph, !is_warmup, t_mat[z], w_zone[z], pb_site,
+            zone_case_par, zone_case_hr, zone_case_rh, &q_case_sen, &q_case_lat
+        );
+        q_gain_c += q_case_sen;
+    }
+
     float xm[4], wp[4];
     for (int k = 0; k < 4; ++k) { xm[k] = xmat[z * 4 + k]; wp[k] = w_prev[z * 4 + k]; }
 
@@ -2043,7 +2152,8 @@ GPUSIM_FN void gen_step_zone(
         &coil_h, &coil_c, &coil_lat, &flow_h, &flow_c, sz_state, pw,
                     has_water ? zone_water + (long long)(z * 8760 + hr) * 8 : 0,
                     has_water_fix ? zone_water_fix_offset + z : 0,
-                    has_water_fix ? zone_water_fix : 0
+                    has_water_fix ? zone_water_fix : 0,
+                    q_case_lat
     );
 
     float ztav = zt_new;
@@ -2091,7 +2201,8 @@ GPUSIM_FN void gen_step_zone(
                 &chs, &ccs, &cls, &fhs, &fcs, sz_state, pws_sub,
                     has_water ? zone_water + (long long)(z * 8760 + hr) * 8 : 0,
                     has_water_fix ? zone_water_fix_offset + z : 0,
-                    has_water_fix ? zone_water_fix : 0
+                    has_water_fix ? zone_water_fix : 0,
+                    q_case_lat
             );
             b_mat = zts; b_w = wns;
             b_dsx[3] = b_dsx[2]; b_dsx[2] = b_dsx[1]; b_dsx[1] = b_dsx[0]; b_dsx[0] = b_mat;

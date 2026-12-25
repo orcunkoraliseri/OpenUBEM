@@ -385,6 +385,42 @@ This block replaces the short T25, T26 and T27 texts of the same day. Workers fo
 - **What:** a check command that prints graphics card, memory, Rust and CUDA state and runs one small case; one start command per run; batches grouped by building size, very large buildings in their own batches (T21 showed the largest one holds up the rest). Measure the run time on the real workstation with a sample before giving any ETA. Compare GPU and processor results on 200 buildings and explain any difference above 1 % (T21: 10 of 200).
 - **Windows scope (owner, 2026-12-24):** only the NVIDIA workstation must run the engine. The laptop (Intel graphics) only carries the files; no Windows processor path is built (`openubem/gpusim/backends/general_host.py:529-568` stays Mac/Linux). On the workstation run the card-only tests, T24b's order test and the small European sample; the 200-building comparison above uses card results from the workstation against processor results from the Mac.
 
+#### T26h — Cold from refrigerated cases reaches the room (owner decision 2026-12-25)
+
+**What.** The engine computes the electricity of refrigerated cases after the run, from the room temperatures (`openubem/gpusim/us_other_energy.py`, `_compute_refrigeration_rack_kwh`), but the cases never cool or dry the room. Add the sensible and latent case credits to the room heat and moisture balance, at every time step, as EnergyPlus 23.1 `RefrigeratedCase.cc` does.
+
+**Why.** `way_381805540` (the only development supermarket): heating 24.04 against 51.22, cooling 72.20 against 63.99, fans 20.06 against 18.17, total 392.49 against 397.42 kWh/m2. The likely cause is not proven: prove it first.
+
+**How.**
+1. Diagnosis before code: one hourly EnergyPlus run of this building on the Mac, with the case credit outputs. Compare the yearly credit with the heating and cooling gap. If it does not explain most of the gap, stop and report.
+2. Credits follow the current room temperature and humidity, the case schedules, the credit fraction schedule, the return air fraction, and the defrost rules of the source. Every formula cites its place in the source. No fitted number.
+3. Follow the source on whether case credits enter the sizing runs.
+4. The electricity of the cases must use the same room state and stay within 0.5 % of its present error or better.
+5. Processor and graphics-card code get the same change (one shared kernel). The card code cannot be tested here: say so.
+6. A building without refrigerated cases must give byte-identical results. This is the condition that keeps the held-out check (CP-10) valid for those buildings.
+
+**How to test.** Unit tests of the credits against hand-computed values and against the hourly EnergyPlus outputs; `way_381805540` in all 8 cells: heating, cooling, fans within 10 %, total within 5 %, savings within 1 point; `dev200` and `large60` byte-identical apart from this building; 20 European homes of `eu160` byte-identical; new tests fail on the old code.
+
+#### T28d — Join tiny triangular rooms (owner decision 2026-12-25)
+
+**What.** New option `--join-tiny-rooms` (default off) in `scripts/gpusim/repair_us_idfs.py`. Every zone whose floor is a triangle (after dropping points on a straight line) with floor area under 2.0 m2 is joined to the zone on the same storey with which it shares the longest wall.
+
+**Why.** `WAY/472961090_F1_PERIM5` (0.84 m2) crashes EnergyPlus. 15 of 928 development buildings have such a room.
+
+**How.** Work on the text of the file, after the inside walls are joined and before walls are turned.
+1. Longest shared wall = longest horizontal length among the tiny zone's walls with boundary condition `Surface`. No such wall: leave the zone, write a warning, never guess.
+2. Delete every wall pair between the two zones, with any window on it. Give all other surfaces of the tiny zone to the neighbour; keep their names, so pairs with other zones and storeys stay valid.
+3. Delete the tiny zone, its people, lights, equipment, infiltration, thermostat and HVAC objects. Loads given per floor area or per outside area then follow the larger zone. A load given as an absolute value must be added to the neighbour's; if this cannot be done exactly (other method, other schedule, other density), report it, do not guess.
+4. A system that serves only the tiny zone is deleted. If it serves other zones too and the tiny zone is its control zone, the neighbour becomes the control zone. No object may still name the deleted zone. Zone multipliers must be equal, otherwise leave and warn.
+5. Two tiny rooms side by side: join the smallest first, then look again.
+6. New summary columns: rooms joined, area joined, rooms left. Option off: output byte-identical to today.
+
+**How to test.**
+- Per file, before and after: total floor area, volume, outside wall area, roof area and window area on outside walls equal within 1e-6 relative; total people, lighting and equipment equal; no name of a deleted zone left; every `Surface` pair points both ways.
+- Unit tests for: one tiny room, room on several storeys, two tiny rooms side by side, no shared wall, shared system, absolute load, option off.
+- All 928 development files: only the files with such a room change (expected 15); the others byte-identical with the option on and off.
+- The 15 files with the option off and on: engine run on both; EnergyPlus run on both by the manager on Speed. Pass: the EnergyPlus runs with the option on finish with no fatal error; engine total within 5 % of EnergyPlus per building; before/after change reported per building.
+
 ## 7. Stop-and-report points
 
 - **CP-1 (after T07):** report the re-scored city errors and R² (T02) next to the old ones, the exclusion totals, and whether flat-level `.sql` files exist. The manager also explains the LA hot-water jump found in T02 (median 33.6 → 65.8 kWh/m² for LA apartments, LA error −3.6 % → +23.8 %) before any LA number is shown as final. *Explained by the manager 2026-10-21:* the older run predates the district-heating fix (`docs/docs_DONE/openings/extra/FIX_open-61_district-heating.md:6-27`), which added the district hot water that used to be dropped; apartment hot water roughly doubles in all three cities (LA 33.6 → 65.8, NYC 43.2 → 80.5, Austin 31.4 → 61.4 kWh/m², medians), not only in LA. *Amended 2026-10-21 after a read-only check:* the district part is a second copy of the same hot-water draw (`openubem/idf/dhw.py:116-149`), so it is likely a double count in every building; without it the adopted pooled figure would be about 154.1 instead of 171.38 kWh/m². Logged `[OPEN]` in `docs/docs_EXPLANATION/OpenUBEM_debug_References.md`; owner ruling needed before any U.S. number is restated. Manager decides what, if anything, is restated. No doc is edited before this.
@@ -932,3 +968,22 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Lighting:** 8 of the 200 buildings, all small offices with `LightingLevel` lights, are more than 1 point off in the four lighting cells: EnergyPlus key 0 %, engine 5.6 to 14.4 %. This is the known scope rule. Small offices together: lighting saving 11.33 % against 10.70 %. Owner decision pending.
 - **Limits:** processor code only; the graphics-card code was not part of this check. The setback saving is only 0.02 %, so the 1-point line says little about it.
 - **Left:** commit (owner), tiny-room and lighting decisions (owner), repair of the 8,823 files into a new archive, `gpu-runs`, Windows smoke test, full runs.
+
+#### Owner decisions — 2026-12-25
+- No Concordia VPN, so no Speed cluster: EnergyPlus checks run on the Mac within the local process limits. This replaces every "on Speed" instruction in T28d and T26h.
+- Full runs: on the owner's University of Bath Windows workstation. The owner transfers the files once T28d, T26h and the file repair are complete. Colab CLI only if the Mac is not enough (open data only).
+- Tiny triangular rooms under 2.0 m2: join to the neighbour (T28d). If T28d passes: commit, push, and repair all 8,823 files into a new archive without asking again.
+- Lighting measure in the full U.S. run: all offices, also those with `LightingLevel` lights. The engine already does this. State that these offices differ from the EnergyPlus key.
+- Supermarket heating: fix before the full U.S. run (T26h). CP-10 is not run again without a new owner decision.
+- 2026-12-25, supermarket: the owner approved one held-out run of the only other supermarket (`way_376149058`), then commit and push of T26h if it passes. The rest of CP-10 is not repeated.
+
+#### T26h — Refrigerated case credits (FINDING 308) — completed 2026-12-25
+- **Artifacts:** new `openubem/gpusim/us_case_credit.py`, `tests/gpusim/test_us_case_credit.py`; changed `general_common.h`, `general_host.py`, `general_cuda.py`, `general_model.py`, `us_adapter.py`, `us_gpusim_runner.py`. Patch `$W/patches/t26h.patch`, log `$W/logs/t26h_log.md`.
+- **Cause:** the cold and dry air that open refrigerated cases give to the room was missing. EnergyPlus gives 142,752 kWh sensible and 32,529 kWh latent per year in `way_381805540`.
+- **Development supermarket `way_381805540`, before / after / EnergyPlus, kWh/m2:** heating 24.04/50.76/51.22, cooling 72.20/63.90/63.99, fans 20.06/18.40/18.17, total 392.49/397.62/397.42.
+- **Held-out supermarket `way_376149058` (one run, owner-approved, code equal to the patch), before / after / EnergyPlus:** heating 0.19/7.74/7.94, cooling 38.65/30.52/31.91, fans 12.30/9.71/9.35, total 320.66/306.03/306.81. Saving in the four setback cells 0.034 % against -0.009 %. PASS. Files: `$W/out/heldout_supermarket_t26h`.
+- **Other buildings:** 199 of 199 (`dev200`) and 60 of 60 (`large60`) result rows unchanged, recounted by the manager; 20 of 20 European homes unchanged (builder). Files without refrigerated cases do not enter the new code, so CP-10 stays valid for them.
+- **Graphics card:** Colab T4, 8 buildings with the supermarket: card and processor agree within 0.0003 kWh/m2 on every end use shown.
+- **Test status:** `tests/gpusim/test_us_*.py` 193 passed (manager rerun). The unit tests did not start on Colab (test fixtures were not in the package).
+- **Limits:** walk-in coolers give no credit; the return-air share of the credit is not passed to the air system (zero in the development supermarket); only two supermarkets exist in the key.
+- **Correction:** the original archive holds 8,811 building files. The figure 8,823 used above also counted 9 weather files and 3 folders.
