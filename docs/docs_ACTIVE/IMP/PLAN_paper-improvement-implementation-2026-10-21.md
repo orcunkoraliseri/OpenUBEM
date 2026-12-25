@@ -987,3 +987,12 @@ Radiant gains 27.93/27.94 and convective 36.07/36.09 already matched; tank loss 
 - **Test status:** `tests/gpusim/test_us_*.py` 193 passed (manager rerun). The unit tests did not start on Colab (test fixtures were not in the package).
 - **Limits:** walk-in coolers give no credit; the return-air share of the credit is not passed to the air system (zero in the development supermarket); only two supermarkets exist in the key.
 - **Correction:** the original archive holds 8,811 building files. The figure 8,823 used above also counted 9 weather files and 3 folders.
+
+#### T28d — Join tiny triangular rooms — completed 2026-12-25
+- **Artifacts:** `--join-tiny-rooms` (default off) in `scripts/gpusim/repair_us_idfs.py`, tests in `tests/gpusim/test_repair_us_idfs.py`. Patch `$W/patches/t28d.patch`, log `$W/logs/t28d_log.md`.
+- **Deviation (manager decision):** the join runs after the walls are turned, not before. In `way_419971891` two rooms overlap in the source file, and joining first turned one 13.09 m2 outside wall the wrong way.
+- **Development files:** 15 of 927 changed, 78 rooms joined (91.5 m2), 0 left; the other 912 identical; option off identical to the old script. `way_381805699` has no output (known error `inward_after=3`).
+- **Conservation (manager's own script):** floor, roof, outside wall and window area and volume unchanged; people, lighting and equipment within 1e-15 relative; no deleted room still named; kept surfaces unchanged.
+- **EnergyPlus 23.1 on the Mac, 31 runs:** `way_472961090` ends with a fatal error with the option off and completes with it on. All 15 files complete with the option on. Engine total against EnergyPlus: -2.22 % to +1.26 %, limit 5 %. PASS. Files `$W/out/t28d_ep`.
+- **Test status:** 15 passed (manager rerun).
+- **Limits:** 5 files have floor/ceiling pairs that point one way only; this was so before the join and is not fixed.

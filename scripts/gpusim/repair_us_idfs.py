@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import csv
 import math
@@ -9,6 +10,10 @@ import os
 from pathlib import Path
 import time
 from typing import Any
+
+from shapely import set_precision
+from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
 from openubem.idf.interior_walls import _parse_objects, repair_idf_file
 from openubem.idf.surface_orientation import (
@@ -54,6 +59,19 @@ CSV_FIELDS: list[str] = [
     "errors",
 ]
 
+JOIN_CSV_FIELDS: list[str] = ["rooms_joined", "rooms_joined_area_m2", "rooms_left"]
+
+_TINY_ROOM_M2 = 2.0
+_STRAIGHT_M = 0.01
+_GRID_M = 0.001
+_ABSOLUTE_METHODS: dict[str, set[str]] = {
+    "people": {"people"},
+    "lights": {"lightinglevel"},
+    "electricequipment": {"equipmentlevel"},
+    "gasequipment": {"equipmentlevel"},
+    "zoneinfiltration:designflowrate": {"flow/zone", "designflowrate"},
+}
+
 
 def _count_inward_outdoor_walls(text_idf: _TextIDF) -> int:
     surfaces = list(text_idf.idfobjects["BUILDINGSURFACE:DETAILED"])
@@ -79,6 +97,294 @@ def _surface_area(pts: list[tuple[float, float, float]]) -> float:
     """Return 3D polygon area in square metres via Newell's normal."""
     nx, ny, nz = _newell(pts)
     return 0.5 * math.sqrt(nx * nx + ny * ny + nz * nz)
+
+
+def _is_triangle(polygons: list[list[tuple[float, float, float]]]) -> bool:
+    union = unary_union(
+        [set_precision(Polygon([p[:2] for p in pts]).buffer(0), _GRID_M) for pts in polygons]
+    )
+    if union.geom_type != "Polygon" or union.interiors:
+        return False
+    ring = list(union.exterior.coords)[:-1]
+    trimmed = True
+    while trimmed and len(ring) > 3:
+        trimmed = False
+        for i, (x, y) in enumerate(ring):
+            (ax, ay), (bx, by) = ring[i - 1], ring[(i + 1) % len(ring)]
+            length = math.hypot(bx - ax, by - ay)
+            if length:
+                offset = abs((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / length
+            else:
+                offset = math.hypot(x - ax, y - ay)
+            if offset < _STRAIGHT_M:
+                del ring[i]
+                trimmed = True
+                break
+    return len(ring) == 3
+
+
+def _kind(fields: list[tuple[str, int, int]]) -> str:
+    return fields[0][0].lower()
+
+
+def _value(fields: list[tuple[str, int, int]], index: int) -> str:
+    return fields[index][0].lower() if index < len(fields) else ""
+
+
+def _number(value: str) -> float | None:
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _surface_points(fields: list[tuple[str, int, int]]) -> list[tuple[float, float, float]]:
+    return [
+        tuple(float(fields[j + k][0]) for k in range(3)) for j in range(12, len(fields), 3)
+    ]
+
+
+def _zone_floor_polygons(objects) -> dict[str, list[list[tuple[float, float, float]]]]:
+    floors: dict[str, list] = {}
+    for fields, _ in objects:
+        if _kind(fields) == "buildingsurface:detailed" and _value(fields, 2) == "floor":
+            floors.setdefault(_value(fields, 4), []).append(_surface_points(fields))
+    return floors
+
+
+def _tiny_zones(floors) -> dict[str, float]:
+    tiny: dict[str, float] = {}
+    for zone, polygons in floors.items():
+        area = sum(_surface_area(pts) for pts in polygons)
+        if area < _TINY_ROOM_M2 and _is_triangle(polygons):
+            tiny[zone] = area
+    return tiny
+
+
+def _object_removal(text: str, fields, end: int) -> tuple[int, int, str]:
+    left = text.rfind("\n", 0, fields[0][1]) + 1
+    right = text.find("\n", end) + 1 or len(text)
+    after = right
+    while after < len(text) and text[after] in " \t\r":
+        after += 1
+    if after < len(text) and text[after] == "\n":
+        right = after + 1
+    return left, right, ""
+
+
+def _load_signature(fields) -> tuple[bool, tuple]:
+    method = _value(fields, 4)
+    absolute = method in _ABSOLUTE_METHODS[_kind(fields)]
+    rest: list[Any] = []
+    for index in range(3, len(fields)):
+        value = _value(fields, index)
+        number = _number(value)
+        rest.append("" if absolute and index == 5 else value if number is None else number)
+    return absolute, (_kind(fields), *rest)
+
+
+def _join_room(text: str, objects, floors, tiny: str) -> tuple[str | None, str]:
+    """Join one zone into its neighbour; return (new text, "") or (None, reason)."""
+    surfaces = {
+        _value(f, 1): f for f, _ in objects if _kind(f) == "buildingsurface:detailed"
+    }
+    zones = {_value(f, 1): (f, end) for f, end in objects if _kind(f) == "zone"}
+    if tiny not in zones:
+        return None, "no zone object"
+    level = round(min(p[2] for pts in floors[tiny] for p in pts), 1)
+
+    best_length, neighbour = 0.0, ""
+    for fields in surfaces.values():
+        if (
+            _value(fields, 4) != tiny
+            or _value(fields, 2) != "wall"
+            or _value(fields, 6) != "surface"
+        ):
+            continue
+        partner = surfaces.get(_value(fields, 7))
+        if partner is None:
+            continue
+        other = _value(partner, 4)
+        if other == tiny or other not in zones or other not in floors:
+            continue
+        if round(min(p[2] for pts in floors[other] for p in pts), 1) != level:
+            continue
+        pts = _surface_points(fields)
+        length = max(math.dist(a[:2], b[:2]) for a in pts for b in pts)
+        if length > best_length:
+            best_length, neighbour = length, other
+    if not neighbour:
+        return None, "no shared wall"
+
+    tiny_fields, tiny_end = zones[tiny]
+    neighbour_fields = zones[neighbour][0]
+    neighbour_name = neighbour_fields[1][0]
+    multipliers = [_number(_value(f, 7) or "1") or 1.0 for f in (tiny_fields, neighbour_fields)]
+    if multipliers[0] != multipliers[1]:
+        return None, "zone multipliers differ"
+
+    edits: list[tuple[int, int, str]] = []
+    removed: set[int] = set()
+
+    def remove(fields, end: int) -> None:
+        removed.add(fields[0][1])
+        edits.append(_object_removal(text, fields, end))
+
+    def replace(fields, index: int, value: str) -> None:
+        _, left, right = fields[index]
+        edits.append((left, right, value))
+
+    remove(tiny_fields, tiny_end)
+    for index in (9, 10):
+        values = [_number(_value(f, index)) for f in (tiny_fields, neighbour_fields)]
+        if values[0] is None and values[1] is None:
+            continue
+        if values[0] is None or values[1] is None:
+            return None, "zone volume or floor area cannot be added"
+        replace(neighbour_fields, index, repr(values[0] + values[1]))
+
+    between: set[str] = set()
+    for name, fields in surfaces.items():
+        if _value(fields, 2) != "wall" or _value(fields, 6) != "surface":
+            continue
+        partner = surfaces.get(_value(fields, 7))
+        if partner is not None and {_value(fields, 4), _value(partner, 4)} == {tiny, neighbour}:
+            between.update((name, _value(fields, 7)))
+    for fields, end in objects:
+        kind = _kind(fields)
+        if kind == "buildingsurface:detailed":
+            if _value(fields, 1) in between:
+                remove(fields, end)
+            elif _value(fields, 4) == tiny:
+                replace(fields, 4, neighbour_name)
+        elif kind == "fenestrationsurface:detailed" and _value(fields, 4) in between:
+            remove(fields, end)
+
+    lists = {
+        _value(f, 1): [_value(f, i) for i in range(2, len(f))]
+        for f, _ in objects
+        if _kind(f) == "zonelist"
+    }
+    own: dict[str, list] = {tiny: [], neighbour: []}
+    for fields, end in objects:
+        if _kind(fields) not in _ABSOLUTE_METHODS:
+            continue
+        target = _value(fields, 2)
+        if target in own:
+            own[target].append((fields, end))
+        elif target in lists:
+            members = lists[target]
+            if (tiny in members) != (neighbour in members):
+                return None, f"zone list load not shared: {fields[1][0]}"
+            if tiny in members and _load_signature(fields)[0]:
+                return None, f"absolute zone list load: {fields[1][0]}"
+
+    densities: dict[str, Counter] = {tiny: Counter(), neighbour: Counter()}
+    for zone, loads in own.items():
+        for fields, _ in loads:
+            absolute, signature = _load_signature(fields)
+            if not absolute:
+                densities[zone][signature] += 1
+    if densities[tiny] != densities[neighbour]:
+        return None, "loads per area differ"
+    receivers = [f for f, _ in own[neighbour] if _load_signature(f)[0]]
+    for fields, end in own[tiny]:
+        remove(fields, end)
+        absolute, signature = _load_signature(fields)
+        if not absolute:
+            continue
+        match = next((f for f in receivers if _load_signature(f)[1] == signature), None)
+        values = [_number(_value(f, 5)) for f in (fields, match) if f is not None]
+        if len(values) != 2 or None in values:
+            return None, f"absolute load cannot be added: {fields[1][0]}"
+        receivers.remove(match)
+        replace(match, 5, repr(values[0] + values[1]))
+
+    zone_units = [(f, e) for f, e in objects if _kind(f).startswith("hvactemplate:zone:")]
+    systems: set[str] = set()
+    thermostats: set[str] = set()
+    for fields, end in zone_units:
+        if _value(fields, 1) != tiny:
+            continue
+        remove(fields, end)
+        if _kind(fields).endswith("idealloadsairsystem"):
+            thermostats.add(_value(fields, 2))
+        else:
+            systems.add(_value(fields, 2))
+            thermostats.add(_value(fields, 3))
+    kept_units = [f for f, _ in zone_units if f[0][1] not in removed]
+    for fields, end in objects:
+        kind = _kind(fields)
+        if kind == "hvactemplate:thermostat" and _value(fields, 1) in thermostats:
+            if not any(_value(fields, 1) in (_value(u, 2), _value(u, 3)) for u in kept_units):
+                remove(fields, end)
+        elif kind.startswith("hvactemplate:system:"):
+            name = _value(fields, 1)
+            served = [u for u in kept_units if _value(u, 2) == name]
+            if name in systems and not served:
+                remove(fields, end)
+            elif _value(fields, 3) == tiny:
+                if not any(_value(u, 1) == neighbour for u in served):
+                    return None, f"neighbour not served by system {fields[1][0]}"
+                replace(fields, 3, neighbour_name)
+
+    deleted_systems = {
+        _value(f, 1)
+        for f, _ in objects
+        if f[0][1] in removed and _kind(f).startswith("hvactemplate:system:")
+    }
+    edited = {left for left, _, _ in edits}
+    for fields, end in objects:
+        if fields[0][1] in removed:
+            continue
+        for index in range(1, len(fields)):
+            value = _value(fields, index)
+            _, left, right = fields[index]
+            if left in edited:
+                continue
+            if value == tiny and _kind(fields) == "zonelist" and index >= 2:
+                if index + 1 < len(fields):
+                    edits.append((left, fields[index + 1][1], ""))
+                else:
+                    edits.append((fields[index - 1][2], right, ""))
+            elif value == tiny or value in deleted_systems:
+                return None, f"still named by {fields[0][0]} {fields[1][0]}"
+
+    for left, right, value in sorted(edits, reverse=True):
+        text = text[:left] + value + text[right:]
+    return text, ""
+
+
+def join_tiny_rooms(text: str) -> tuple[str, dict[str, Any]]:
+    """Join triangular zones under 2 m2 to the neighbour with the longest shared wall."""
+    objects = _parse_objects(text)
+    floors = _zone_floor_polygons(objects)
+    original = {z: sum(_surface_area(p) for p in polys) for z, polys in floors.items()}
+    joined: list[str] = []
+    reasons: dict[str, str] = {}
+    while True:
+        tiny = _tiny_zones(floors)
+        for zone in sorted(tiny, key=lambda z: (tiny[z], z)):
+            if zone in reasons:
+                continue
+            new_text, reason = _join_room(text, objects, floors, zone)
+            if new_text is None:
+                reasons[zone] = reason
+                continue
+            text = new_text
+            joined.append(zone)
+            reasons = {}
+            break
+        else:
+            break
+        objects = _parse_objects(text)
+        floors = _zone_floor_polygons(objects)
+    return text, {
+        "rooms_joined": len(joined),
+        "rooms_joined_area_m2": round(sum(original[z] for z in joined), 4),
+        "rooms_left": len(tiny),
+        "warnings": [f"room_left {z}: {reasons[z]}" for z in sorted(tiny)],
+    }
 
 
 def _coord_start(fields: list[tuple[str, int, int]], default_start: int) -> int:
@@ -283,7 +589,9 @@ def resolve_input_idf(
     raise FileNotFoundError(f"Missing IDF for stem={stem!r} under {input_dir}")
 
 
-def repair_one_idf(source_path: Path, target_path: Path) -> dict[str, Any]:
+def repair_one_idf(
+    source_path: Path, target_path: Path, join_tiny: bool = False
+) -> dict[str, Any]:
     """Join inside walls and normalise surface orientations without touching inputs."""
     if source_path.resolve() == target_path.resolve():
         raise ValueError(f"Refusing to overwrite input file: {source_path}")
@@ -351,10 +659,13 @@ def repair_one_idf(source_path: Path, target_path: Path) -> dict[str, Any]:
         if orient_report["pair_rule3"]:
             warning_parts.append(f"pair_rule3={len(orient_report['pair_rule3'])}")
 
+        room_report: dict[str, Any] = {}
         if not error_parts:
-            tmp_path.write_text(
-                text_idf.render(), encoding="utf-8", errors="surrogateescape"
-            )
+            final_text = text_idf.render()
+            if join_tiny:
+                final_text, room_report = join_tiny_rooms(final_text)
+                warning_parts.extend(room_report.pop("warnings"))
+            tmp_path.write_text(final_text, encoding="utf-8", errors="surrogateescape")
             os.replace(tmp_path, target_path)
         else:
             tmp_path.unlink(missing_ok=True)
@@ -365,6 +676,7 @@ def repair_one_idf(source_path: Path, target_path: Path) -> dict[str, Any]:
         raise
 
     return {
+        **room_report,
         "walls_turned": len(outdoor_turned_walls),
         "walls_turned_area_m2": round(walls_turned_area, 4),
         "all_walls_turned": orient_report["WALL"]["reversed"],
@@ -421,6 +733,7 @@ def _worker_task(
     input_dir: str,
     out_dir: str,
     hint: tuple[str, str] | None,
+    join_tiny: bool = False,
 ) -> dict[str, Any]:
     in_root = Path(input_dir)
     out_root = Path(out_dir)
@@ -430,7 +743,7 @@ def _worker_task(
     try:
         source_path, src_tag = resolve_input_idf(stem, in_root, hint)
         source_str = str(source_path)
-        metrics = repair_one_idf(source_path, target_path)
+        metrics = repair_one_idf(source_path, target_path, join_tiny)
         has_error = bool(metrics["errors"])
         return {
             "stem": stem,
@@ -452,12 +765,17 @@ def _worker_task(
         )
 
 
-def _load_existing_rows(csv_path: Path, out_dir: Path) -> dict[str, dict[str, Any]]:
+def _load_existing_rows(
+    csv_path: Path, out_dir: Path, join_tiny: bool = False
+) -> dict[str, dict[str, Any]]:
     if not csv_path.is_file():
         return {}
     existing: dict[str, dict[str, Any]] = {}
     with open(csv_path, encoding="utf-8", newline="") as handle:
-        for row in csv.DictReader(handle):
+        reader = csv.DictReader(handle)
+        if ("rooms_joined" in (reader.fieldnames or [])) != join_tiny:
+            return {}
+        for row in reader:
             stem = row.get("stem", "")
             if not stem:
                 continue
@@ -468,10 +786,13 @@ def _load_existing_rows(csv_path: Path, out_dir: Path) -> dict[str, dict[str, An
     return existing
 
 
-def _write_csv(csv_path: Path, rows: list[dict[str, Any]]) -> None:
+def _write_csv(
+    csv_path: Path, rows: list[dict[str, Any]], join_tiny: bool = False
+) -> None:
     tmp = csv_path.with_name(f".{csv_path.name}.tmp")
     with open(tmp, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
+        fieldnames = CSV_FIELDS + JOIN_CSV_FIELDS if join_tiny else CSV_FIELDS
+        writer = csv.DictWriter(handle, fieldnames=fieldnames, restval=0)
         writer.writeheader()
         writer.writerows(rows)
     os.replace(tmp, csv_path)
@@ -484,6 +805,7 @@ def run_repair(
     key_path: Path | None = None,
     workers: int = 2,
     resume: bool = True,
+    join_tiny: bool = False,
 ) -> dict[str, Any]:
     """Repair all IDFs listed in stems_path from input_dir into out_dir."""
     input_dir = Path(input_dir)
@@ -502,7 +824,7 @@ def run_repair(
     csv_path = out_dir / "repair_summary.csv"
 
     results_by_stem: dict[str, dict[str, Any]] = (
-        _load_existing_rows(csv_path, out_dir) if resume else {}
+        _load_existing_rows(csv_path, out_dir, join_tiny) if resume else {}
     )
     todo = [s for s in stems if s not in results_by_stem]
     t0 = time.monotonic()
@@ -512,12 +834,14 @@ def run_repair(
     if todo:
         if workers <= 1:
             for stem in todo:
-                row = _worker_task(stem, str(input_dir), str(out_dir), hints.get(stem))
+                row = _worker_task(
+                    stem, str(input_dir), str(out_dir), hints.get(stem), join_tiny
+                )
                 results_by_stem[stem] = row
                 completed += 1
                 if completed % 50 == 0 or completed == total:
                     ordered = [results_by_stem[s] for s in stems if s in results_by_stem]
-                    _write_csv(csv_path, ordered)
+                    _write_csv(csv_path, ordered, join_tiny)
                     elapsed = time.monotonic() - t0
                     pct = 100.0 * completed / total if total else 100.0
                     print(
@@ -528,7 +852,12 @@ def run_repair(
             with ProcessPoolExecutor(max_workers=workers) as pool:
                 futures = {
                     pool.submit(
-                        _worker_task, stem, str(input_dir), str(out_dir), hints.get(stem)
+                        _worker_task,
+                        stem,
+                        str(input_dir),
+                        str(out_dir),
+                        hints.get(stem),
+                        join_tiny,
                     ): stem
                     for stem in todo
                 }
@@ -538,7 +867,7 @@ def run_repair(
                     completed += 1
                     if completed % 50 == 0 or completed == total:
                         ordered = [results_by_stem[s] for s in stems if s in results_by_stem]
-                        _write_csv(csv_path, ordered)
+                        _write_csv(csv_path, ordered, join_tiny)
                         elapsed = time.monotonic() - t0
                         pct = 100.0 * completed / total if total else 100.0
                         print(
@@ -547,7 +876,7 @@ def run_repair(
                         )
 
     ordered_rows = [results_by_stem[s] for s in stems]
-    _write_csv(csv_path, ordered_rows)
+    _write_csv(csv_path, ordered_rows, join_tiny)
     error_count = sum(1 for r in ordered_rows if r["errors"] or r["status"] == "error")
     return {
         "total": total,
@@ -570,6 +899,11 @@ def main() -> None:
     parser.add_argument("--workers", default=2, type=int, help="Parallel worker processes")
     parser.add_argument("--resume", action="store_true", default=True, help="Resume existing outputs")
     parser.add_argument("--no-resume", dest="resume", action="store_false", help="Reprocess all stems")
+    parser.add_argument(
+        "--join-tiny-rooms",
+        action="store_true",
+        help="Join triangular zones under 2 m2 to a neighbour",
+    )
     args = parser.parse_args()
 
     summary = run_repair(
@@ -579,6 +913,7 @@ def main() -> None:
         key_path=args.key,
         workers=args.workers,
         resume=args.resume,
+        join_tiny=args.join_tiny_rooms,
     )
     print(
         f"done: total={summary['total']} processed={summary['processed']} "

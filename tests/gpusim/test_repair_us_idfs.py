@@ -22,7 +22,9 @@ from openubem.idf.surface_orientation import (
 )
 from scripts.gpusim.repair_us_idfs import (
     CSV_FIELDS,
+    JOIN_CSV_FIELDS,
     _TextIDF,
+    join_tiny_rooms,
     repair_one_idf,
     run_repair,
 )
@@ -299,3 +301,199 @@ def test_failed_repair_removes_stale_output_and_writes_empty_output_path(tmp_pat
     assert rows["bldg_exc"]["status"] == "error"
     assert rows["bldg_exc"]["output_path"] == ""
     assert "RuntimeError: simulated repair failure" in rows["bldg_exc"]["errors"]
+
+
+ROOM = [(0, 0), (10, 0), (10, 2), (10, 10), (0, 10)]
+TINY = [(10, 0), (11.6, 0), (10, 2)]
+ROOM_SIDE = [(0, 0), (10, 0), (10, 1.5), (10, 10), (0, 10)]
+TINY_LEFT = [(10, 0), (10.8, 0), (10, 1.5)]
+TINY_RIGHT = [(10.8, 0), (12, 0), (10, 1.5)]
+
+
+def _obj(*fields) -> str:
+    return ",\n  ".join(str(f) for f in fields) + ";\n\n"
+
+
+def _idf_text(zones, storeys=1, equipment=None, system=None, control=None) -> str:
+    equipment = equipment or {}
+    system = system or {}
+    out = []
+    edges = {}
+    for level in range(storeys):
+        for base, ring in zones.items():
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                edges[(level, a, b)] = f"{base}_{level} wall {a} {b}".replace(",", "")
+    for level in range(storeys):
+        z0, z1 = 3.0 * level, 3.0 * level + 3.0
+        for base, ring in zones.items():
+            zone = f"{base}_{level}"
+            area = Polygon(ring).area
+            out.append(_obj("Zone", zone, 0, 0, 0, 0, 1, 1, "autocalculate", 3.0 * area, "autocalculate"))
+            for a, b in zip(ring, ring[1:] + ring[:1]):
+                partner = edges.get((level, b, a))
+                coords = [*a, z1, *a, z0, *b, z0, *b, z1]
+                obc = ["surface", partner, "NoSun", "NoWind"] if partner else ["outdoors", "", "SunExposed", "WindExposed"]
+                out.append(_obj("BuildingSurface:Detailed", edges[(level, a, b)], "wall", "C", zone, "", *obc, "", 4, *coords))
+                if not partner and base == "tiny":
+                    mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
+                    out.append(_obj("FenestrationSurface:Detailed", edges[(level, a, b)] + " win", "Window", "G", edges[(level, a, b)], "", "", "", "", 3, *a, 1, *b, 1, *mid, 2))
+            for kind, z, points, outside in (
+                ("floor", z0, ring[::-1], "ground" if level == 0 else "surface"),
+                ("roof" if level == storeys - 1 else "ceiling", z1, ring, "outdoors" if level == storeys - 1 else "surface"),
+            ):
+                other = level - 1 if kind == "floor" else level + 1
+                partner = f"{base}_{other} {'ceiling' if kind == 'floor' else 'floor'}" if outside == "surface" else ""
+                coords = [c for p in points for c in (*p, z)]
+                out.append(_obj("BuildingSurface:Detailed", f"{zone} {kind}", kind, "C", zone, "", outside, partner, "NoSun", "NoWind", "", len(points), *coords))
+            out.append(_obj("People", f"People_{zone}", zone, "S", "People/Area", "", 0.05, "", 0.3))
+            out.append(_obj("Lights", f"Lights_{zone}", zone, "S", "Watts/Area", "", 10, ""))
+            method = equipment.get(base)
+            fields = ["EquipmentLevel", method, "", ""] if method else ["Watts/Area", "", 8, ""]
+            out.append(_obj("ElectricEquipment", f"Equipment_{zone}", zone, "S", *fields))
+            name = system.get(base, f"{zone}_Sys")
+            out.append(_obj("HVACTemplate:Thermostat", f"{zone}_Thermostat", "H", "", "C"))
+            out.append(_obj("HVACTemplate:Zone:Unitary", zone, name, f"{zone}_Thermostat", "autosize"))
+    for name in dict.fromkeys(
+        system.get(base, f"{base}_{level}_Sys") for level in range(storeys) for base in zones
+    ):
+        owner = control or name[: -len("_Sys")]
+        out.append(_obj("HVACTemplate:System:Unitary", name, "", owner, "autosize"))
+    return "".join(out)
+
+
+def _records(text):
+    return [[f[0] for f in fields] for fields, _ in _parse_objects(text)]
+
+
+def _totals(text):
+    records = _records(text)
+    surfaces = {r[1]: r for r in records if r[0] == "BuildingSurface:Detailed"}
+
+    def points(r, first):
+        return [tuple(float(r[j + k]) for k in range(3)) for j in range(first, len(r), 3)]
+
+    floor = {}
+    totals = dict.fromkeys(("floor", "volume", "wall", "roof", "window", "people", "lights", "equipment"), 0.0)
+    for r in surfaces.values():
+        area = _surface_area(points(r, 12))
+        if r[2] == "floor":
+            floor[r[4]] = floor.get(r[4], 0.0) + area
+            totals["floor"] += area
+        elif r[2] == "roof":
+            totals["roof"] += area
+        elif r[6] == "outdoors":
+            totals["wall"] += area
+        if r[6] == "surface":
+            assert surfaces[r[7]][7] == r[1]
+    for r in records:
+        if r[0] == "Zone":
+            totals["volume"] += float(r[9])
+        elif r[0] == "FenestrationSurface:Detailed":
+            assert r[4] in surfaces
+            totals["window"] += _surface_area(points(r, 10))
+        elif r[0] in ("People", "Lights", "ElectricEquipment"):
+            key = {"People": "people", "Lights": "lights", "ElectricEquipment": "equipment"}[r[0]]
+            column = 6 if r[0] == "People" or r[4] == "Watts/Area" else 5
+            totals[key] += float(r[column]) * (1.0 if r[4] == "EquipmentLevel" else floor[r[2]])
+    return totals
+
+
+def _assert_conserved(before, after, gone):
+    assert _totals(after) == pytest.approx(_totals(before), rel=1e-6)
+    named = {value for record in _records(after) for value in record[1:]}
+    assert not named & set(gone)
+
+
+def test_join_one_tiny_room():
+    text = _idf_text({"room": ROOM, "tiny": TINY})
+    joined, report = join_tiny_rooms(text)
+    assert (report["rooms_joined"], report["rooms_left"]) == (1, 0)
+    assert report["rooms_joined_area_m2"] == pytest.approx(1.6)
+    _assert_conserved(text, joined, ["tiny_0", "tiny_0_Sys", "tiny_0_Thermostat"])
+    assert _totals(joined)["window"] > 0
+
+
+def test_join_tiny_room_on_several_storeys():
+    text = _idf_text({"room": ROOM, "tiny": TINY}, storeys=3)
+    joined, report = join_tiny_rooms(text)
+    assert (report["rooms_joined"], report["rooms_left"]) == (3, 0)
+    _assert_conserved(text, joined, ["tiny_0", "tiny_1", "tiny_2"])
+
+
+def test_join_two_tiny_rooms_side_by_side_smallest_first():
+    text = _idf_text({"room": ROOM_SIDE, "left": TINY_LEFT, "right": TINY_RIGHT})
+    joined, report = join_tiny_rooms(text)
+    assert (report["rooms_joined"], report["rooms_left"]) == (2, 0)
+    assert report["rooms_joined_area_m2"] == pytest.approx(1.5)
+    _assert_conserved(text, joined, ["left_0", "right_0"])
+
+
+def test_tiny_room_without_shared_wall_is_left():
+    text = _idf_text({"tiny": TINY})
+    joined, report = join_tiny_rooms(text)
+    assert joined == text
+    assert (report["rooms_joined"], report["rooms_left"]) == (0, 1)
+    assert "no shared wall" in report["warnings"][0]
+
+
+def test_shared_system_control_zone_moves_to_neighbour():
+    text = _idf_text({"room": ROOM, "tiny": TINY}, system={"room": "Big_Sys", "tiny": "Big_Sys"}, control="tiny_0")
+    joined, report = join_tiny_rooms(text)
+    assert report["rooms_joined"] == 1
+    systems = [r for r in _records(joined) if r[0] == "HVACTemplate:System:Unitary"]
+    assert [(r[1], r[3]) for r in systems] == [("Big_Sys", "room_0")]
+    _assert_conserved(text, joined, ["tiny_0"])
+
+
+def test_absolute_load_is_added_to_neighbour_or_room_is_left():
+    text = _idf_text({"room": ROOM, "tiny": TINY}, equipment={"room": 500, "tiny": 40})
+    joined, report = join_tiny_rooms(text)
+    assert report["rooms_joined"] == 1
+    levels = [float(r[5]) for r in _records(joined) if r[0] == "ElectricEquipment"]
+    assert levels == [540.0]
+    _assert_conserved(text, joined, ["tiny_0"])
+
+    other = _idf_text({"room": ROOM, "tiny": TINY}, equipment={"tiny": 40})
+    unchanged, report = join_tiny_rooms(other)
+    assert unchanged == other
+    assert report["rooms_left"] == 1
+
+
+def test_join_option_off_by_default(tmp_path):
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    (in_dir / "a.idf").write_text(_idf_text({"room": ROOM, "tiny": TINY}), encoding="utf-8")
+    stems = tmp_path / "stems.txt"
+    stems.write_text("a\n", encoding="utf-8")
+
+    run_repair(in_dir, stems, tmp_path / "off", workers=1)
+    row = next(csv.DictReader(open(tmp_path / "off" / "repair_summary.csv", encoding="utf-8")))
+    assert list(row) == CSV_FIELDS
+    assert ["Zone", "tiny_0"] in [r[:2] for r in _records((tmp_path / "off" / "a.idf").read_text(encoding="utf-8"))]
+
+    run_repair(in_dir, stems, tmp_path / "on", workers=1, join_tiny=True)
+    row = next(csv.DictReader(open(tmp_path / "on" / "repair_summary.csv", encoding="utf-8")))
+    assert list(row) == CSV_FIELDS + JOIN_CSV_FIELDS
+    assert (row["rooms_joined"], row["rooms_left"]) == ("1", "0")
+    assert ["Zone", "tiny_0"] not in [r[:2] for r in _records((tmp_path / "on" / "a.idf").read_text(encoding="utf-8"))]
+
+
+ROOM_UNDER_TINY = [(0, -3), (12, -3), (12, 0), (10, 0), (10, 2), (10, 10), (0, 10)]
+
+
+@pytest.mark.parametrize("room", [ROOM, ROOM_UNDER_TINY])
+def test_join_keeps_every_surviving_surface(tmp_path, room):
+    source = tmp_path / "a.idf"
+    source.write_text(_idf_text({"room": room, "tiny": TINY}), encoding="utf-8")
+    surfaces = {}
+    for flag in (False, True):
+        target = tmp_path / f"out_{flag}" / "a.idf"
+        row = repair_one_idf(source, target, join_tiny=flag)
+        assert row["errors"] == ""
+        surfaces[flag] = {
+            r[1]: [r[2], *r[6:]]
+            for r in _records(target.read_text(encoding="utf-8"))
+            if r[0] == "BuildingSurface:Detailed"
+        }
+    assert row["rooms_joined"] == 1
+    assert surfaces[True] == {name: surfaces[False][name] for name in surfaces[True]}
