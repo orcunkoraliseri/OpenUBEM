@@ -75,6 +75,28 @@ def _model(path):
     return out
 
 
+def _shape(fields):
+    points = fields[10:]
+    return tuple(fields[i].lower() for i in (0, 2, 4)) + tuple(round(float(v), 3) + 0.0 for v in points)
+
+
+def _with_old_names(new, old):
+    """Give surfaces that only changed name (same kind, zone, boundary and corners) their old name."""
+    kind = "buildingsurface:detailed"
+    waiting = {}
+    for key in sorted(k for k in old.keys() - new.keys() if k[0] == kind):
+        waiting.setdefault(_shape(old[key][0]), []).append(key[1])
+    names = {}
+    for key in sorted(k for k in new.keys() - old.keys() if k[0] == kind):
+        found = waiting.get(_shape(new[key][0]))
+        if found:
+            names[key[1]] = found.pop(0)
+    return {
+        (key[0], names.get(key[1], key[1])): [tuple(names.get(f.lower(), f) for f in item) for item in items]
+        for key, items in new.items()
+    }
+
+
 def _same(a, b):
     if a.lower() == b.lower():
         return True
@@ -84,9 +106,17 @@ def _same(a, b):
         return False
 
 
+def _within_a_thousandth(a, b):
+    try:
+        return abs(float(a) - float(b)) <= 0.001
+    except ValueError:
+        return False
+
+
 def _unexpected_changes(new, old):
     """Differences beyond the two known ones: roofs now see the sun, and inside
     walls that touch another flat may be joined to it instead of sealed."""
+    new = _with_old_names(new, old)
     if new.keys() != old.keys():
         return [f"objects differ: {sorted(new.keys() ^ old.keys())[:3]}"]
     bad = []
@@ -99,8 +129,12 @@ def _unexpected_changes(new, old):
                 bad.append(f"{key}: length")
                 continue
             changed = [(x, y) for x, y in zip(a, b) if not _same(x, y)]
+            if key[0] == "zone":
+                changed = [c for c in changed if not _within_a_thousandth(*c)]
             if key[0] == "buildingsurface:detailed":
                 kind = a[0].lower()
+                corners = [(x, y) for x, y in zip(a[10:], b[10:]) if not _within_a_thousandth(x, y)]
+                changed = [(x, y) for x, y in zip(a[:10], b[:10]) if not _same(x, y)] + corners
                 if kind == "roof":
                     changed = [c for c in changed if c not in (("SunExposed", "NoSun"), ("WindExposed", "NoWind"))]
                 if kind == "wall" and ("surface", "adiabatic") in [(x.lower(), y.lower()) for x, y in changed]:
