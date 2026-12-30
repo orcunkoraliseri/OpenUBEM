@@ -1,6 +1,6 @@
 # PROMPT — Builder — T26b, other energy and the scoring tool — 2026-12-24
 
-Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
+Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_DONE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
 
 ---
 
@@ -12,7 +12,7 @@ You are a **builder** for the OpenUBEM GPU engine. You do one task and stop.
 Everything in the energy total that is not room heating, cooling, fans or pumps, plus one command that scores the engine against the EnergyPlus answer key.
 
 ## Read first
-`docs/docs_ACTIVE/IMP/PLAN_paper-improvement-implementation-2026-10-21.md` lines 299 to 319, 336 to 339 and 352 to 354. Follow them exactly.
+`docs/docs_DONE/IMP/archive/PLAN_paper-improvement-implementation-2026-10-21.md` lines 299 to 319, 336 to 339 and 352 to 354. Follow them exactly.
 
 ## Part 1, remaining energy
 - Hot water from `WaterHeater:Mixed` (draw schedule, set temperature, mains temperature, efficiency or COP, losses), lifts, cooking, refrigeration, exterior lights, and every other end use counted by `openubem/results/parser.py`, split by fuel.

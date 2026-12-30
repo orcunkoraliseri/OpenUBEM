@@ -4,7 +4,7 @@ You are an external evaluator. You have read access to /Users/orcunkoraliseri/De
 
 ## Rules
 - Read-only: change no project file, no commit.
-- Write the result only to docs/docs_ACTIVE/IMP/results/RESULT_IMP_chiller-zero-load_2026-12-24.md.
+- Write the result only to docs/docs_DONE/IMP/results/RESULT_IMP_chiller-zero-load_2026-12-24.md.
 - Never open docs/resources/UK/ or ~/.ssh.
 - Never open or use buildings with half=heldout in us_key.csv (/private/tmp/claude-501/s/033627742012/scratchpad/us_key.csv). Filter on half=dev before reading anything else.
 - Nothing about Cape Town leaves this Mac.

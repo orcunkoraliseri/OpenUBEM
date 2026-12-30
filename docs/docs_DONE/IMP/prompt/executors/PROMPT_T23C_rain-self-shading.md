@@ -1,6 +1,6 @@
 # PROMPT — Builder — T23 C, rain and self-shading — 2026-12-24
 
-Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
+Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_DONE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
 
 ---
 

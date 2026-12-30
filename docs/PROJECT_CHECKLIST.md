@@ -39,6 +39,7 @@ documents were moved and, in a few cases, renamed. Use this table to resolve any
 | `docs/docs_ACTIVE/kaggleFree/` *(archived 2026-11-28, nothing renamed — cloud GPU/TPU/AI quotas & guardrails integrated into `CLAUDE.md`, `README.md`, `docs_EXPLANATION/`)* | `docs/docs_DONE/kaggleFree/` |
 | `docs/docs_ACTIVE/bnes_transfer/` *(archived 2026-12-22, nothing renamed — T01–T17 complete)* | `docs/docs_DONE/TechTransfer/bnes_transfer/` |
 | `docs/docs_ACTIVE/README_progress/` *(archived 2026-12-22, nothing renamed — README v2 complete)* | `docs/docs_DONE/GENERAL/README_progress/` |
+| `docs/docs_ACTIVE/IMP/` *(archived 2026-12-30, nothing renamed — full U.S. and European GPU runs adopted, tables, viewers and documents updated; parked by the owner: hourly profiles, T08)* | `docs/docs_DONE/IMP/` |
 
 🔒 **Added 2026-08-20 — a rotation, and then a move. Both, in that order.**
 Book I was **closed** at 8,246 lines and the live register became

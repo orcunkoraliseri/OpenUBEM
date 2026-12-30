@@ -1,6 +1,6 @@
 # PROMPT — Builder — T25b, single-zone heating and cooling systems, open loop — 2026-12-24
 
-Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
+Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_DONE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
 
 ---
 
@@ -12,7 +12,7 @@ You are a **builder** for the OpenUBEM GPU engine. You do one task and stop.
 A Python model of the two small-building system types (gas unitary and air heat pump). It takes EnergyPlus's own hourly room loads and weather, and must give EnergyPlus's energy use. These types hold 64 % of the development buildings.
 
 ## Read first
-`docs/docs_ACTIVE/IMP/PLAN_paper-improvement-implementation-2026-10-21.md` lines 299 to 327: facts, 7 final design decisions, T25b. Follow them exactly.
+`docs/docs_DONE/IMP/archive/PLAN_paper-improvement-implementation-2026-10-21.md` lines 299 to 327: facts, 7 final design decisions, T25b. Follow them exactly.
 
 ## Files
 New only: `openubem/gpusim/us_systems.py`, `tests/gpusim/test_us_systems.py` (under 1 minute, no EnergyPlus), fixtures in `tests/gpusim/fixtures/` (under 1 MB in total).

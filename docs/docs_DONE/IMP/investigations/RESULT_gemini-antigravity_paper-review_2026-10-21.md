@@ -108,7 +108,7 @@
 
 ## 2. Check of our investigation (row by row)
 
-Evaluation of the 12 rows in Table 3 of [INVESTIGATION_paper-improvement_2026-10-21.md](file:///C:/Users/o_iseri/Desktop/OpenUBEM/docs/docs_ACTIVE/IMP/INVESTIGATION_paper-improvement_2026-10-21.md#L48-L65):
+Evaluation of the 12 rows in Table 3 of [INVESTIGATION_paper-improvement_2026-10-21.md](file:///C:/Users/o_iseri/Desktop/OpenUBEM/docs/docs_DONE/IMP/investigations/INVESTIGATION_paper-improvement_2026-10-21.md#L48-L65):
 
 | # | Improvement | Verdict | Sentence Rationale | Evidence Path |
 |---|---|---|---|---|
@@ -265,7 +265,7 @@ All statements, numbers, and code capabilities cited above trace directly to the
    - Lines 374–388: Interactive zero-network 3D HTML viewer and CityJSON generator.
    - Lines 721–773: European & international district results (10 districts, 4 continents, pooled heating EUI 62.63 kWh/m²).
    - Lines 777–822: Status & validation: adopted U.S. fleet figure (171.38 kWh/m², 1,146,454 t CO₂e over 8,139 buildings), R² scores (0.877 / 0.902 / 0.723), and the 6 production crash causes.
-2. [INVESTIGATION_paper-improvement_2026-10-21.md](file:///C:/Users/o_iseri/Desktop/OpenUBEM/docs/docs_ACTIVE/IMP/INVESTIGATION_paper-improvement_2026-10-21.md)
+2. [INVESTIGATION_paper-improvement_2026-10-21.md](file:///C:/Users/o_iseri/Desktop/OpenUBEM/docs/docs_DONE/IMP/investigations/INVESTIGATION_paper-improvement_2026-10-21.md)
    - Lines 1–89: First-pass review, initial 12 improvement proposals, and suggested paper outline.
 3. [BRIEF_european_locations_v5.md](file:///C:/Users/o_iseri/Desktop/OpenUBEM/docs/docs_ACTIVE/europeanLocations/BRIEF_european_locations_v5.md)
    - Lines 192–209: `FINDING 256` detailing cached UK EPC `construction_year` extraction for London St Dunstan's, resolving TABULA age bands and straddles, and identifying the 418 uncertified footprint ceiling.

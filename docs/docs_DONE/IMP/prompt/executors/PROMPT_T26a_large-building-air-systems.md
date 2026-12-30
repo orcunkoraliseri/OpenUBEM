@@ -1,6 +1,6 @@
 # PROMPT — Builder — T26a, large-building air systems with plant, open loop — 2026-12-24
 
-Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
+Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_DONE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
 
 ---
 
@@ -12,7 +12,7 @@ You are a **builder** for the OpenUBEM GPU engine. You do one task and stop.
 A Python model of the two variable-air-volume system types with fans, coils, boiler, chiller, tower and pumps. It takes EnergyPlus's own hourly room loads and weather, and must give EnergyPlus's energy use. These types hold 84 % of the U.S. floor area: this is the most valuable U.S. task.
 
 ## Read first
-`docs/docs_ACTIVE/IMP/PLAN_paper-improvement-implementation-2026-10-21.md` lines 299 to 319 and 329 to 334: facts, 7 final design decisions, T26a. Follow them exactly.
+`docs/docs_DONE/IMP/archive/PLAN_paper-improvement-implementation-2026-10-21.md` lines 299 to 319 and 329 to 334: facts, 7 final design decisions, T26a. Follow them exactly.
 
 ## Files
 New only: `openubem/gpusim/us_vav.py`, `tests/gpusim/test_us_vav.py` (under 1 minute, no EnergyPlus), fixtures in `tests/gpusim/fixtures/` (under 1 MB in total).

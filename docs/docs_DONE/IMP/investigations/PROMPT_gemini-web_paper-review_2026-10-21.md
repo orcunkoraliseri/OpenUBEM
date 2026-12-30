@@ -4,7 +4,7 @@
 
 1. `docs/examples/main.pdf` (CityEL)
 2. `docs/examples/1-s2.0-S2210670726005834-main.pdf` (AutoBEM)
-3. `docs/docs_ACTIVE/IMP/INVESTIGATION_paper-improvement_2026-10-21.md` (our first-pass review)
+3. `docs/docs_DONE/IMP/investigations/INVESTIGATION_paper-improvement_2026-10-21.md` (our first-pass review)
 
 🔴 **Do NOT upload** `docs/resources/UK/Energy certificate data APIs – GOV.UK.pdf`: it contains a personal access token. The prompt below describes that page instead.
 

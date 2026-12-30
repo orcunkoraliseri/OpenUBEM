@@ -97,7 +97,7 @@ OpenUBEM has been executed and verified across **10 residential districts in 10 
 | `AM-EVN-NORNORK` | Yerevan, Armenia | 535 | **46.39** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_AM-EVN-NORNORK_viewer.html) |
 | `ZA-CPT-WOODSTOCK` | Cape Town, South Africa | 524 | **54.15** | TMYx 2009-2023 | *Internal Only (Licence)* |
 
-Heating values updated 2026-12-30: eight districts were re-run with sunlit roofs on the OpenUBEM GPU engine (`openubem/gpusim`), with total heating within 0.3 % of EnergyPlus on a 160-home sample. Bologna and Cape Town keep their EnergyPlus values from before this fix. The images above and the 3D viewers still show the earlier values.
+Heating values updated 2026-12-30: eight districts were re-run with sunlit roofs on the OpenUBEM GPU engine (`openubem/gpusim`), with total heating within 0.3 % of EnergyPlus on a 160-home sample. Bologna and Cape Town keep their EnergyPlus values from before this fix. The images above and the 3D viewers show these values.
 
 ---
 

@@ -20,7 +20,7 @@ You are a reviewer and research assistant for **OpenUBEM**, an open-source urban
 ## Read these, in this order
 
 1. `README.md` — what OpenUBEM does and the numbers it publishes (sections "Status & Validation" and "European & International Locations" first).
-2. `docs/docs_ACTIVE/IMP/INVESTIGATION_paper-improvement_2026-10-21.md` — our own first-pass review. Your job is to check it, correct it and go deeper, not to repeat it.
+2. `docs/docs_DONE/IMP/investigations/INVESTIGATION_paper-improvement_2026-10-21.md` — our own first-pass review. Your job is to check it, correct it and go deeper, not to repeat it.
 3. `docs/examples/main.pdf` — CityEL (Song et al., Sustainable Cities and Society 2025).
 4. `docs/examples/1-s2.0-S2210670726005834-main.pdf` — AutoBEM (Li et al., Sustainable Cities and Society 2026).
 5. `docs/examples/alternatives.txt` — other tools to compare against (links only; you may open them if your environment has web access).
@@ -38,7 +38,7 @@ You are a reviewer and research assistant for **OpenUBEM**, an open-source urban
 
 ## Output
 
-Create exactly one file: `docs/docs_ACTIVE/IMP/RESULT_gemini-antigravity_paper-review_2026-10-21.md`, with these headings in this order:
+Create exactly one file: `docs/docs_DONE/IMP/investigations/RESULT_gemini-antigravity_paper-review_2026-10-21.md`, with these headings in this order:
 
 ```
 # RESULT — Gemini (Antigravity) paper review — 2026-10-21

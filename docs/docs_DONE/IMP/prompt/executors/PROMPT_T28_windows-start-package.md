@@ -1,6 +1,6 @@
 # PROMPT — Builder — T28 European part, Windows start package — 2026-12-24
 
-Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
+Paste everything below the line into a new builder session or sub-agent. Main prompt: `docs/docs_DONE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
 
 ---
 
@@ -9,7 +9,7 @@ You are a **builder** for the OpenUBEM GPU engine. You do one task and stop.
 **State now:** built and tested on the Mac with an imitated card; not audited. 36 tests pass (builder's number). Read `$S/t28_log.md` first: steps, known faults, copy list. Never run on Windows or a real card; the PowerShell file was never run or syntax-checked.
 
 ## Goal
-At Bath University the owner opens one folder on a Windows computer with an NVIDIA card (model unknown), runs one check, then one start command. Read `docs/docs_ACTIVE/IMP/PLAN_paper-improvement-implementation-2026-10-21.md` lines 382 to 386.
+At Bath University the owner opens one folder on a Windows computer with an NVIDIA card (model unknown), runs one check, then one start command. Read `docs/docs_DONE/IMP/archive/PLAN_paper-improvement-implementation-2026-10-21.md` lines 382 to 386.
 
 ## What must work
 - **Check command:** prints card, memory, driver, CUDA package and Rust state, runs one small home on the card. No NVIDIA card or too old a driver: stop with one plain sentence. Never fall back to the processor silently.

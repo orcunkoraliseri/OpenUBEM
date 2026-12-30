@@ -4,7 +4,7 @@ You are an external evaluator. You have read access to /Users/orcunkoraliseri/De
 
 ## Rules
 - Read-only: change no project file, no commit.
-- Write the result only to docs/docs_ACTIVE/IMP/results/RESULT_IMP_engine-code-review_2026-12-24.md.
+- Write the result only to docs/docs_DONE/IMP/results/RESULT_IMP_engine-code-review_2026-12-24.md.
 - Never open docs/resources/UK/ or ~/.ssh.
 - Never open or use buildings with half=heldout in us_key.csv (/private/tmp/claude-501/s/033627742012/scratchpad/us_key.csv). Filter on half=dev before reading anything else.
 - Nothing about Cape Town leaves this Mac.
@@ -42,7 +42,7 @@ The reference is EnergyPlus 23.1 and its documentation. us_vav.py is not in scop
 At most 15 findings, most severe first. No style remarks. Fewer is fine.
 
 ## Known, do not report
-Sources: docs/docs_ACTIVE/IMP/PLAN_paper-improvement-implementation-2026-10-21.md (read from the "T25c/T25d" entry to the end) and FINDING 300-305 in docs/docs_EXPLANATION/OpenUBEM_debug_References.md. Do not report anything listed there. Main items:
+Sources: docs/docs_DONE/IMP/archive/PLAN_paper-improvement-implementation-2026-10-21.md (read from the "T25c/T25d" entry to the end) and FINDING 300-305 in docs/docs_EXPLANATION/OpenUBEM_debug_References.md. Do not report anything listed there. Main items:
 - Rust wall builder paired floors and walls wrongly (300, fixed).
 - Older fast U.S. path used ideal loads, dropped fresh air and economizer, wrong heating fuel by building type (301).
 - Roofs marked NoSun in most models (302).

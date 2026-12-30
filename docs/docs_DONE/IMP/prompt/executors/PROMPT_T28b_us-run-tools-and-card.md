@@ -8,7 +8,7 @@ You are a builder for the OpenUBEM energy engine (`openubem/gpusim`). Your short
 
 ## Shared rules (all builders)
 
-- Main prompt, read its "Shift rules" first: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
+- Main prompt, read its "Shift rules" first: `docs/docs_DONE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
 - `R=/Users/orcunkoraliseri/Desktop/OpenUBEM`, `W=~/openubem_us_savings_run_2026-12-23/shift2`, `K=$W/kit`.
 - Make your own copy: `git clone -q --shared -b roof-sun-fix-2026-12 $R $W/work/NAME && cd $W/work/NAME && mkdir -p .pytest_tmp && git tag base`. Edit only there. Never edit, commit or push in `$R`.
 - Python: `$R/.venv/bin/python`. Before tests: `export PYTHONPATH=$PWD ENERGYPLUS_PATH=/Applications/EnergyPlus-23-1-0`. Tests: `python -m pytest -q --basetemp=.pytest_tmp/a -p no:cacheprovider <files>`.
@@ -27,7 +27,7 @@ Finish the tools for the full U.S. run (65,112 cases), and find out which machin
 ## Read first
 
 - `$W/logs/t28u_log.md` and `$W/patches/t28u.patch` (work of the previous builder, not merged). Start with `git apply --3way $W/patches/t28u.patch` in your copy, leaving out `windows_*reference*` files.
-- `docs/docs_ACTIVE/IMP/results/RESULT_IMP_engine-code-review_2026-12-24.md`, finding 3
+- `docs/docs_DONE/IMP/results/RESULT_IMP_engine-code-review_2026-12-24.md`, finding 3
 - `$W/card/` (results of the two real card tests)
 
 ## Tasks

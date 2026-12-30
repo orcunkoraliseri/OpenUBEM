@@ -8,7 +8,7 @@ You are a builder for the OpenUBEM energy engine (`openubem/gpusim`). Your short
 
 ## Shared rules (all builders)
 
-- Main prompt, read its "Shift rules" first: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
+- Main prompt, read its "Shift rules" first: `docs/docs_DONE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md`.
 - `R=/Users/orcunkoraliseri/Desktop/OpenUBEM`, `W=~/openubem_us_savings_run_2026-12-23/shift2`, `K=$W/kit`.
 - Make your own copy: `git clone -q --shared -b roof-sun-fix-2026-12 $R $W/work/NAME && cd $W/work/NAME && mkdir -p .pytest_tmp && git tag base`. Edit only there. Never edit, commit or push in `$R`.
 - Python: `$R/.venv/bin/python`. Before tests: `export PYTHONPATH=$PWD ENERGYPLUS_PATH=/Applications/EnergyPlus-23-1-0`. Tests: `python -m pytest -q --basetemp=.pytest_tmp/a -p no:cacheprovider <files>`.
@@ -29,7 +29,7 @@ Evidence: `way_265424435`, return humidity EnergyPlus 0.0044, engine 0.0031; moi
 ## Read first
 
 - `$W/logs/t26f_log.md`, `$W/logs/t26c_log.md`, `$W/logs/t26e_log.md`
-- `docs/docs_ACTIVE/IMP/results/RESULT_IMP_engine-code-review_2026-12-24.md`, findings 4, 8, 10, 11, 12, 13
+- `docs/docs_DONE/IMP/results/RESULT_IMP_engine-code-review_2026-12-24.md`, findings 4, 8, 10, 11, 12, 13
 - `openubem/gpusim/backends/kernel/general_common.h` (room moisture balance near lines 349, 411, 499 and 533; sizing near 452), `openubem/gpusim/general_model.py` (`_add_equip_gain`, people heat)
 
 ## Stages, in this order. Measure and write the log after each one.

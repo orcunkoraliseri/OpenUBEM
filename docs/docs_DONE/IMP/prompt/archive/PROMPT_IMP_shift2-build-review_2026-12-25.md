@@ -4,7 +4,7 @@ You are an external read-only supervisor (IMP). You have read access to `/Users/
 
 ## Rules
 - Read-only: change no project file and no file under `/Users/orcunkoraliseri/openubem_us_savings_run_2026-12-23/shift2`, no commit, no push.
-- Write the result only to `docs/docs_ACTIVE/IMP/results/RESULT_IMP_shift2-build-review_2026-12-25.md`.
+- Write the result only to `docs/docs_DONE/IMP/results/RESULT_IMP_shift2-build-review_2026-12-25.md`.
 - Never open `docs/resources/UK/` or `~/.ssh`.
 - Never open, count, list, or use buildings with `half=heldout` in `/Users/orcunkoraliseri/openubem_us_savings_run_2026-12-23/shift2/kit/us_key.csv`, and never list all files in `shift2/kit/us/`. Filter `us_key.csv` on `half=dev` before reading anything else. Never run `--final`.
 - Nothing about Cape Town leaves this Mac. Bologna files stay untouched.
@@ -17,8 +17,8 @@ All four Shift 2 tasks were built in isolated clones, audited by the manager, an
 - Joined worktree (inspect line numbers here): `/Users/orcunkoraliseri/openubem_us_savings_run_2026-12-23/shift2/work/joined`
 - Joined patch (21 disjoint files, `+4,285/-298`): `/Users/orcunkoraliseri/openubem_us_savings_run_2026-12-23/shift2/patches/joined_shift2.patch`
 - Task logs and patches: `/Users/orcunkoraliseri/openubem_us_savings_run_2026-12-23/shift2/logs/{t26g,t25f,t28b,t28c}_log.md` and `shift2/patches/{t26g,t25f,t28b,t28c}.patch`
-- Shift log summary: `docs/docs_ACTIVE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md` (section `Shift log`)
-- Prior IMP review (15 findings): `docs/docs_ACTIVE/IMP/results/RESULT_IMP_engine-code-review_2026-12-24.md`
+- Shift log summary: `docs/docs_DONE/IMP/prompt/PROMPT_MANAGER_paper-improvement_2026-12-24.md` (section `Shift log`)
+- Prior IMP review (15 findings): `docs/docs_DONE/IMP/results/RESULT_IMP_engine-code-review_2026-12-24.md`
 - Reference: EnergyPlus 23.1 (`/Applications/EnergyPlus-23-1-0`, source files in `shift2/kit/ep_src/`, Engineering Reference in `shift2/kit/doc/`).
 
 ### 21 files in `work/joined`
