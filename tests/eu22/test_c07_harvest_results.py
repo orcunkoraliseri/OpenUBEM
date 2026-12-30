@@ -25,6 +25,12 @@ EXPECTED_HEATING = {"c0469f277749f93e": 124317.93081, "c6e90803c98dba87": 123757
 EXPECTED_EUI = {"c0469f277749f93e": 114.135776, "c6e90803c98dba87": 85.622905}
 
 
+needs_run_output = pytest.mark.skipif(
+    not all((FIXTURE / "out" / s / f"eplusout.{e}").exists() for s in STEMS for e in ("sql", "err")),
+    reason="the simulation output of the three test homes is not kept in the repository",
+)
+
+
 def _make_tree(root: Path, building_ids: list[str] | None = None) -> Path:
     tree = root / f"{SITE}_{TAG}"
     tree.mkdir(parents=True)
@@ -64,6 +70,7 @@ def test_new_sites_registered_and_four_site_tables_unchanged():
     )
 
 
+@needs_run_output
 def test_harvest_fixture_gives_expected_manifest_rows(monkeypatch, tmp_path):
     root, tree, summary = _harvest(monkeypatch, tmp_path, FIXTURE / "out")
     manifest = pd.read_csv(tree / "at_vie_rudolfsheim_manifest.csv", dtype={"building_id": str})
@@ -79,6 +86,7 @@ def test_harvest_fixture_gives_expected_manifest_rows(monkeypatch, tmp_path):
     assert summary["speed_job_id"] == [9999999]
 
 
+@needs_run_output
 def test_harvest_refuses_run_without_end_marker(monkeypatch, tmp_path):
     out = tmp_path / "out_copy"
     shutil.copytree(FIXTURE / "out", out)
@@ -92,6 +100,7 @@ def test_harvest_refuses_run_without_end_marker(monkeypatch, tmp_path):
     assert summary["population_success"] == 1 and summary["population_failed_on_speed"] == 2
 
 
+@needs_run_output
 def test_four_site_parse_task_keeps_err_only_gate(tmp_path):
     out = tmp_path / "o"
     shutil.copytree(FIXTURE / "out" / STEMS[0], out)
@@ -107,6 +116,7 @@ def test_new_site_needs_win_tag(monkeypatch, tmp_path):
         hd.harvest_district(SITE, tmp_path, None)
 
 
+@needs_run_output
 def test_write_results_drops_left_out_and_computes_eui(monkeypatch, tmp_path):
     root, tree, summary = _harvest(monkeypatch, tmp_path, FIXTURE / "out")
     result = wr.build_results(SITE, TAG, root)
@@ -144,6 +154,7 @@ def test_write_results_drops_left_out_and_computes_eui(monkeypatch, tmp_path):
     )
 
 
+@needs_run_output
 def test_write_results_lists_failed_run_with_reason(monkeypatch, tmp_path):
     out = tmp_path / "out_copy"
     shutil.copytree(FIXTURE / "out", out)
@@ -165,6 +176,7 @@ def test_write_results_refuses_four_sites_and_missing_left_out(tmp_path):
         wr.build_results(SITE, TAG, tmp_path)
 
 
+@needs_run_output
 def test_flat_counts_new_site_sum_equals_dwellings_of_divided_homes(monkeypatch, tmp_path):
     root, tree, summary = _harvest(monkeypatch, tmp_path, FIXTURE / "out")
     prepared = pd.read_csv(tree / "prepared_buildings.csv", dtype=str)
@@ -209,6 +221,7 @@ def _vienna_ids(n: int) -> list[str]:
     return [str(r["building_id"]) for r in rows[:n]]
 
 
+@needs_run_output
 def test_viewer_new_site_smoke_and_four_site_default(monkeypatch, tmp_path):
     import scripts.generate_eu_3d_viewers as gen
 
@@ -243,6 +256,7 @@ def test_viewer_new_site_smoke_and_four_site_default(monkeypatch, tmp_path):
         gen.build_district(SITE, None, out3d, mirror, results_dir)
 
 
+@needs_run_output
 def test_sidecars_new_site_smoke(monkeypatch, tmp_path):
     import scripts.emit_eu11_layout_sidecars as em
 

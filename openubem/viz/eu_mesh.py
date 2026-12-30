@@ -34,6 +34,7 @@ FIXED_DIR = FIXED_ROOT / "partner_fixed_homes_2026-10-08"
 FIXED_RUNS = FIXED_ROOT / "sim_local_2026-10-07"
 FIXED_ROUNDS = ("j12g", "j12h", "j12r")
 FIXED_SOURCE = "local_2026-10-08"
+HEATING_UPDATE = REPO_ROOT / "openubem" / "outputs" / "comparisons" / "eu_gpu_flat_spread_2026-12-30.csv"
 OLDER_RESULTS = "EU11_results_2026-10-08_per_home.csv"
 
 
@@ -111,6 +112,11 @@ CITIES = {
 def city_results(city: City) -> pd.DataFrame:
     table = pd.read_csv(city.results, dtype={"building_id": str})
     return table[(table["district"] == city.site) & (table["has_result"].astype(str) == "True")]
+
+
+def updated_heating(city: City) -> pd.Series:
+    table = pd.read_csv(HEATING_UPDATE, dtype={"building_id": str})
+    return table[table["site"] == city.site].set_index("building_id")["eui_kwh_m2"]
 
 
 def same_file(path: Path, digest: str, algorithm: str) -> bool:
@@ -211,6 +217,7 @@ def home_models(city: City) -> pd.DataFrame:
     if city.older:
         fixed = pd.read_csv(FIXED_DIR / "manifest_all_193.csv", dtype=str)
         fixed = fixed[fixed["district"] == city.site].set_index("building_id")
+    heating = updated_heating(city)
     homes = []
     for result in city_results(city).itertuples():
         source = getattr(result, "eui_source", f"win_{city.stamp}")
@@ -222,7 +229,7 @@ def home_models(city: City) -> pd.DataFrame:
             home = {"stem": None, "path": "", "tree": None, "shift": (0.0, 0.0), "proof": None,
                     "why": f"unknown result source {source}"}
         homes.append(
-            {"building_id": result.building_id, "heat": result.eui_heating_kwh_m2,
+            {"building_id": result.building_id, "heat": float(heating[result.building_id]),
              "area": result.floor_area_m2, **home}
         )
     return pd.DataFrame(homes)

@@ -101,17 +101,21 @@ def test_t03_l_shape_survives_a_second_near_threshold_reflex_vertex():
     # relabelled the retired-strip-cutter fallback as emitted (exactly
     # FINDING 207's masking, at unit-test scale). The legacy sweep itself
     # does serve this shape cleanly (0.00% area error); the ruled route does
-    # not, so this is now a correctly disclosed refusal, not a silent count
+    # not, so this was a correctly disclosed refusal, not a silent count
     # reduction or a relabelling.
+    # EU-15 T05: the search over every reflex corner and wing count now finds
+    # four flats that cover the plate, so the shape is served by its own route.
     footprint = Polygon(
         [(0, 0), (40, 0), (40, 20), (22, 20), (22, 10), (0, 10), (0.1, 6), (0, 0)]
     )
     assert classify_building_morphology(footprint).route == "l_shape_decomposition"
     result = generate_european_ruled_storey_layout(footprint, dwelling_count=4)
-    assert result.scheme == "equal_strip_multi_angle_sweep"
-    assert result.dwelling_layout_emitted is False
-    assert result.fallback_reason == "L_SHAPE_DECOMPOSITION_FAILED"
-    assert len(result.dwelling_polygons) in (0, 4)
+    assert result.scheme == "l_shape_decomposition"
+    assert result.dwelling_layout_emitted is True
+    assert result.fallback_reason is None
+    assert len(result.dwelling_polygons) == 4
+    covered = sum(p.area for p in result.dwelling_polygons) + result.circulation_polygon.area
+    assert covered == pytest.approx(footprint.area, abs=0.01)
 
 
 @pytest.mark.skipif(not SIDECARS, reason="EU-11 side-cars not present in this environment")

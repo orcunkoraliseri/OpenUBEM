@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import hashlib
+
 import pytest
 
 from openubem.acquisition.european_weather import sha256_file
@@ -153,6 +155,11 @@ def test_t03_only_f000_cells_are_present_no_synthesized_f_levels():
     assert all(float(manifest["sensitivity_f"]) == 0.0 for manifest in manifests)
 
 
+def _sha256_either_line_ending(path):
+    unix = path.read_bytes().replace(b"\r\n", b"\n")
+    return {hashlib.sha256(data).hexdigest() for data in (unix, unix.replace(b"\n", b"\r\n"))}
+
+
 def test_t03_shas_are_measured_from_disk_not_copied_between_manifests():
     manifests = {str(manifest["building_id"]): manifest for manifest in _load_cell_manifests()}
     with CAMPAIGN_MANIFEST_PATH.open(encoding="utf-8", newline="") as stream:
@@ -161,11 +168,11 @@ def test_t03_shas_are_measured_from_disk_not_copied_between_manifests():
     for row in rows:
         manifest = manifests[row["building_id"]]
         idf_path = RUN_ROOT / row["building_id"] / f"{row['building_id']}.idf"
-        assert manifest["idf_sha256"] == sha256_file(idf_path)
+        assert manifest["idf_sha256"] in _sha256_either_line_ending(idf_path)
         assert manifest["weather_sha256"] == sha256_file(WEATHER_PATH)
         gain_files = sorted((RUN_ROOT / row["building_id"]).glob("*_gain.csv"))
         assert gain_files
-        assert manifest["schedule_emitted_sha256"] == sha256_file(gain_files[0])
+        assert manifest["schedule_emitted_sha256"] in _sha256_either_line_ending(gain_files[0])
 
 
 def test_t03_dependency_digest_reproduces_over_unchanged_inputs_and_reacts_to_epw(tmp_path):

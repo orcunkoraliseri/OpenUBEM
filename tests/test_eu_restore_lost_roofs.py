@@ -1,7 +1,9 @@
-"""FINDING 309: roofs lost while touching flats are cut against each other."""
+"""FINDING 309: roofs and ground floors lost while touching flats are cut, and
+pieces left twice when a cut fails."""
 from __future__ import annotations
 
 import pytest
+from shapely.geometry import Polygon, box
 
 import scripts.run_eu_s2_campaign as camp
 
@@ -31,6 +33,7 @@ def _rect(x0, x1, z=9.0):
 
 def _top(name, zone, ring, kind="roof"):
     return _Surface(
+        Outside_Boundary_Condition="",
         Name=name, Zone_Name=zone, Surface_Type=kind, Construction_Name="EU_Roof",
         Sun_Exposure="SunExposed", Wind_Exposure="WindExposed", coords=ring,
     )
@@ -66,3 +69,21 @@ def test_switch_off(monkeypatch):
     monkeypatch.setenv("OPENUBEM_EU_RESTORE_ROOFS", "0")
     idf = _Idf([_top("A roof", "A", _rect(0, 10))])
     assert camp._restore_lost_roofs(idf, _snapshot())["roofs_restored"] == 0
+
+
+def test_a_lost_ground_floor_comes_back_and_upper_floors_do_not():
+    ground, upper = _top("A floor", "A", _rect(0, 10, 0.0), "floor"), _top("B floor", "B", _rect(0, 10, 3.0), "floor")
+    snapshot = camp._roof_snapshot(_Idf([ground, upper]))
+    idf = _Idf([_top("A roof", "A", _rect(0, 10, 0.0))])
+    stats = camp._restore_lost_roofs(idf, snapshot)
+    back = idf.idfobjects["BUILDINGSURFACE:DETAILED"][-1]
+    assert stats["floors_restored"] == 1 and stats["roofs_restored"] == 0
+    assert (back.Name, back.Surface_Type, back.Outside_Boundary_Condition) == ("A floor", "floor", "ground")
+
+
+def test_a_failed_cut_is_repeated_on_a_grid(monkeypatch):
+    whole, overlap = box(0, 0, 10, 5), box(0, 0, 4, 5)
+    monkeypatch.setattr(Polygon, "difference", lambda self, other, grid_size=None: self)
+    assert camp._remainder(whole, overlap).area == pytest.approx(30.0, abs=0.02)
+    monkeypatch.setenv("OPENUBEM_EU_CHECK_REMAINDER", "0")
+    assert camp._remainder(whole, overlap).area == pytest.approx(50.0)

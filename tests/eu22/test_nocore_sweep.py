@@ -61,9 +61,58 @@ def _sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _unix(path):
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
+def _model(path):
+    """Every object of an IDF by type and name, without comments."""
+    text = "\n".join(line.split("!")[0] for line in _unix(path).decode("utf-8").split("\n"))
+    objects = [tuple(f.strip() for f in raw.split(",")) for raw in text.split(";") if raw.strip()]
+    out = {}
+    for fields in objects:
+        out.setdefault((fields[0].lower(), fields[1].lower() if len(fields) > 1 else ""), []).append(fields[2:])
+    return out
+
+
+def _same(a, b):
+    if a.lower() == b.lower():
+        return True
+    try:
+        return abs(float(a) - float(b)) <= 1e-5
+    except ValueError:
+        return False
+
+
+def _unexpected_changes(new, old):
+    """Differences beyond the two known ones: roofs now see the sun, and inside
+    walls that touch another flat may be joined to it instead of sealed."""
+    if new.keys() != old.keys():
+        return [f"objects differ: {sorted(new.keys() ^ old.keys())[:3]}"]
+    bad = []
+    for key, items in new.items():
+        if len(items) != len(old[key]):
+            bad.append(f"{key}: count")
+            continue
+        for a, b in zip(items, old[key]):
+            if len(a) != len(b):
+                bad.append(f"{key}: length")
+                continue
+            changed = [(x, y) for x, y in zip(a, b) if not _same(x, y)]
+            if key[0] == "buildingsurface:detailed":
+                kind = a[0].lower()
+                if kind == "roof":
+                    changed = [c for c in changed if c not in (("SunExposed", "NoSun"), ("WindExposed", "NoWind"))]
+                if kind == "wall" and ("surface", "adiabatic") in [(x.lower(), y.lower()) for x, y in changed]:
+                    changed = [(x, y) for x, y in changed if y and y.lower() != "adiabatic"]
+            if changed:
+                bad.append(f"{key}: {changed[:2]}")
+    return bad
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("site", SITES)
-def test_switches_off_idf_and_sidecar_identical_to_2026_10_09(site):
+def test_switches_off_idf_and_sidecar_same_as_2026_10_09(site):
     dw = EV / f"{site}_dw_2026-10-09"
     classes = pd.read_csv(EV / f"{site}_win_2026-10-09" / "division_classes.csv", dtype=str)
     ids = sorted(classes[(classes["cls"] == "OK") & ~classes["building_id"].str.contains("_part")]["building_id"])
@@ -75,11 +124,12 @@ def test_switches_off_idf_and_sidecar_identical_to_2026_10_09(site):
         old = pd.read_csv(dw / "prepared_buildings.csv", dtype=str).set_index("building_id")
         assert len(new) == 20
         assert "dwellings_removed" not in new.columns
-        assert (new["idf_sha256"] == old["idf_sha256"].reindex(new.index)).all()
+        assert (new["stem"] == old["stem"].reindex(new.index)).all()
         for stem in new["stem"]:
-            assert _sha(tree / "idfs" / f"{stem}.idf") == _sha(dw / "idfs" / f"{stem}.idf")
+            changes = _unexpected_changes(_model(tree / "idfs" / f"{stem}.idf"), _model(dw / "idfs" / f"{stem}.idf"))
+            assert not changes, (stem, len(changes), changes[:3])
         for bid in pick:
-            assert _sha(tree / "layouts" / f"{bid}.json") == _sha(dw / "layouts" / f"{bid}.json")
+            assert _unix(tree / "layouts" / f"{bid}.json") == _unix(dw / "layouts" / f"{bid}.json")
     finally:
         shutil.rmtree(out, ignore_errors=True)
 

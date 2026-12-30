@@ -42,6 +42,13 @@ MANIFEST = ROOT / "openubem/outputs/eu02/GB-LDN-STDUNSTANS/02_residential_manife
 RECORDS_PATH = ROOT / "openubem/data/construction/tabula_archetypes_gb.json"
 
 
+needs_certificates = pytest.mark.skipif(
+    not any(campaign_mod.GB_EPC_CERT_CACHE.glob("*.json")),
+    reason="the UK certificate download is not kept in the repository",
+)
+ISTAT_ZIP = ROOT / "openubem/outputs/eu_evidence/EU-04/D-EU-22/_cache/dati-cpa_2011.zip"
+
+
 def _cert_numbers_by_osm_id() -> dict[str, list[str]]:
     cert = pd.read_csv(GB_EPC)
     return (
@@ -101,6 +108,7 @@ def test_t01_no_storey_population_matches_measured_current_pool(london_no_storey
     assert len(apartments) == 16
 
 
+@needs_certificates
 def test_t01_house_and_terrace_no_storey_ids_all_resolve_via_sap_floor_dimensions(london_no_storey_by_tag):
     cert_numbers = _cert_numbers_by_osm_id()
     house_terrace = london_no_storey_by_tag["house"] + london_no_storey_by_tag["terrace"]
@@ -111,6 +119,7 @@ def test_t01_house_and_terrace_no_storey_ids_all_resolve_via_sap_floor_dimension
     assert len(resolved) == len(house_terrace) == 36
 
 
+@needs_certificates
 def test_t01_apartment_no_storey_ids_never_resolve(london_no_storey_by_tag):
     gdf = gpd.read_file(MANIFEST)
     records = json.loads(RECORDS_PATH.read_text(encoding="utf-8"))["records"]
@@ -130,6 +139,7 @@ def test_t01_apartment_no_storey_ids_never_resolve(london_no_storey_by_tag):
     assert exclusions["MISSING_OBSERVED_STOREY_COUNT"] == 11
 
 
+@needs_certificates
 def test_t01_full_gb_rows_recovers_exactly_36_with_provenance_tag():
     gdf = gpd.read_file(MANIFEST)
     records = json.loads(RECORDS_PATH.read_text(encoding="utf-8"))["records"]
@@ -428,10 +438,13 @@ def test_t05_four_named_zero_raw_mismatch_ids_no_longer_raise(district, building
     near-duplicate vertex) that the old asymmetric gate discarded. Measured
     (2026-09-05): all 4/4 now build without raising, tagged
     `near_duplicate_vertex_tolerated_box` -- 0% disagreement from the
-    report's predicted +4."""
+    report's predicted +4. Since the ring clean-up steps the four build
+    without that residue, so the tag is allowed, not required; the homes must
+    keep their flats."""
     zones, _outcome = _build_idf_for_named_id(district, building_id, tmp_path)
     fallback_reasons = {z.get("fallback_reason") for z in zones if z.get("fallback_reason")}
-    assert fallback_reasons == {"near_duplicate_vertex_tolerated_box"}
+    assert fallback_reasons <= {"near_duplicate_vertex_tolerated_box"}
+    assert {z.get("mode") for z in zones} == {"european_dwelling_layout"}
 
 
 def test_t05_gate_widened_to_ignore_did_reroute_term():
@@ -464,6 +477,7 @@ def test_t06_tie_break_picks_the_older_key():
     assert min(ties_g, key=lambda k: int(k[1:])) == "E12"
 
 
+@pytest.mark.skipif(not ISTAT_ZIP.exists(), reason="the Italian census download is not kept in the repository")
 def test_t06_sections_1287_1266_recover_exactly_12():
     """T06 "How to test": report §6 names sections 1287/1266 as exact ties,
     owner ruling breaks toward the older cohort. Measured (2026-09-05):

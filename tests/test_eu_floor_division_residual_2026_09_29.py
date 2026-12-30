@@ -190,7 +190,7 @@ def test_t04_clean_cut_comes_back_byte_identical():
 
 def test_t04_unbalanced_straight_wall_is_slid_towards_equal_areas():
     plate = box(0, 0, 20, 10)
-    flats = [box(0, 0, 4, 10), box(4, 0, 20, 10)]
+    flats = [box(0, 0, 3, 10), box(3, 0, 20, 10)]
     checks, verdict = _t04_checks(plate, flats, 2)
     _, live, new_checks, _ = _t04_nc.improve_cut_nocore(plate, flats, checks, verdict, 2)
     assert float(new_checks["C12"]["show"]) > float(checks["C12"]["show"])

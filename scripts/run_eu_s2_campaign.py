@@ -1120,45 +1120,51 @@ ROOF_GAP_TRIGGER_M2 = 0.5
 
 
 def _roof_snapshot(idf) -> list[dict]:
-    """The roofs as extruded, before ``intersect_match`` cuts them."""
+    """The roofs and ground floors as extruded, before ``intersect_match`` cuts them."""
     return [
         {
-            "name": str(s.Name), "zone": str(s.Zone_Name), "construction": str(s.Construction_Name),
+            "kind": str(s.Surface_Type).lower(), "name": str(s.Name), "zone": str(s.Zone_Name), "construction": str(s.Construction_Name),
             "sun": str(s.Sun_Exposure), "wind": str(s.Wind_Exposure), "ring": [tuple(p) for p in s.coords],
         }
         for s in idf.idfobjects["BUILDINGSURFACE:DETAILED"]
         if str(s.Surface_Type).upper() == "ROOF"
+        or (
+            str(s.Surface_Type).upper() == "FLOOR"
+            and str(s.Outside_Boundary_Condition).upper() in ("", "GROUND")
+            and all(abs(p[2]) < 0.01 for p in s.coords)
+        )
     ]
 
 
 def _restore_lost_roofs(idf, snapshot: list[dict]) -> dict:
-    """Put back roof area that cutting and clipping removed (FINDING 309).
+    """Put back roof and ground-floor area that cutting and clipping removed (FINDING 309).
 
     Flats that only touch along an edge can be cut against each other on rounding
     noise. The pieces are then slivers or a neighbour's outline, and the clean-up
     steps drop them all. Roofs and ceilings already lying over the same spot of
-    the zone count as cover.
+    the zone count as cover for a roof, floors for a ground floor.
     """
     from shapely.ops import unary_union
 
-    stats = {"roofs_restored": 0, "area_m2": 0.0}
+    stats = {"roofs_restored": 0, "floors_restored": 0, "area_m2": 0.0}
     if os.environ.get("OPENUBEM_EU_RESTORE_ROOFS", "1") == "0":
         return stats
     bsds = idf.idfobjects["BUILDINGSURFACE:DETAILED"]
     names = {str(s.Name).upper() for s in bsds}
-    tops = [
-        (str(s.Zone_Name).upper(), [tuple(p) for p in s.coords])
-        for s in bsds if str(s.Surface_Type).upper() in ("ROOF", "CEILING")
+    present = [
+        (str(s.Surface_Type).upper() == "FLOOR", str(s.Zone_Name).upper(), [tuple(p) for p in s.coords])
+        for s in bsds if str(s.Surface_Type).upper() in ("ROOF", "CEILING", "FLOOR")
     ]
     for item in snapshot:
         ring = item["ring"]
+        is_floor = item["kind"] == "floor"
         z = sum(p[2] for p in ring) / len(ring)
         own = Polygon([(p[0], p[1]) for p in ring])
         if not own.is_valid:
             continue
         cover = []
-        for zone, other in tops:
-            if zone != item["zone"].upper() or len(other) < 3 or abs(sum(p[2] for p in other) / len(other) - z) > 0.01:
+        for other_is_floor, zone, other in present:
+            if other_is_floor != is_floor or zone != item["zone"].upper() or len(other) < 3 or abs(sum(p[2] for p in other) / len(other) - z) > 0.01:
                 continue
             piece = Polygon([(p[0], p[1]) for p in other])
             cover.append((piece if piece.is_valid else piece.buffer(0)).buffer(0.001))
@@ -1176,13 +1182,13 @@ def _restore_lost_roofs(idf, snapshot: list[dict]) -> dict:
             part = orient(Polygon(part.exterior), 1.0 if own.exterior.is_ccw else -1.0)
             whole = missing.equals(own)
             coords = ring if whole else [(x, y, z) for x, y in list(part.exterior.coords)[:-1]]
-            roof = idf.newidfobject(
-                "BUILDINGSURFACE:DETAILED", Name=name, Surface_Type="roof", Construction_Name=item["construction"],
-                Zone_Name=item["zone"], Outside_Boundary_Condition="outdoors",
+            surf = idf.newidfobject(
+                "BUILDINGSURFACE:DETAILED", Name=name, Surface_Type=item["kind"], Construction_Name=item["construction"],
+                Zone_Name=item["zone"], Outside_Boundary_Condition="ground" if is_floor else "outdoors",
                 Sun_Exposure=item["sun"], Wind_Exposure=item["wind"],
             )
-            roof.setcoords(coords)
-            stats["roofs_restored"] += 1
+            surf.setcoords(coords)
+            stats["floors_restored" if is_floor else "roofs_restored"] += 1
             stats["area_m2"] += part.area
     return stats
 
@@ -1299,6 +1305,32 @@ def _frame_ring_to_3d(part, basis) -> list:
     return [tuple(origin[k] + x * u[k] + y * v[k] for k in range(3)) for x, y in list(part.exterior.coords)[:-1]]
 
 
+HIDDEN_FAILED_DIFFERENCE_M2 = 0.01
+HIDDEN_DIFFERENCE_GRIDS_M = (1e-6, 1e-5, 1e-4, 1e-3)
+
+
+def _remainder(poly, overlap):
+    """``poly`` minus ``overlap``, checked against the areas (FINDING 309).
+
+    When edges of the two shapes coincide only to rounding, the overlay can return
+    ``poly`` uncut. The overlap then exists twice. A snapped overlay solves it.
+    """
+    import shapely
+
+    rest = poly.difference(overlap)
+    if os.environ.get("OPENUBEM_EU_CHECK_REMAINDER", "1") == "0":
+        return rest
+    expected = poly.area - poly.buffer(0.001).intersection(overlap).area
+    best = rest
+    for grid in HIDDEN_DIFFERENCE_GRIDS_M:
+        if best.area - expected <= HIDDEN_FAILED_DIFFERENCE_M2:
+            return best
+        trial = shapely.difference(poly, overlap, grid_size=grid)
+        if trial.area < best.area:
+            best = trial
+    return best
+
+
 def _paired_surface_type(surface_type):
     return "Ceiling" if str(surface_type).upper() in ("ROOF", "ROOFCEILING") else surface_type
 
@@ -1376,7 +1408,7 @@ def _apply_hidden_pair(idf, a, b, inter, names, stats) -> bool:
     if not parts:
         return False
     a_poly = _polygon_in_frame(ring_a, project_a)
-    a_rest = _polygon_parts(a_poly.difference(unary_union(parts)))
+    a_rest = _polygon_parts(_remainder(a_poly, unary_union(parts)))
     a_keep = [g for g in a_rest if g.area >= MIRROR_NEAR_SAME_AREA_M2]
     stats["remainders_dropped"] += len(a_rest) - len(a_keep)
     if any(p.interiors for p in parts) or any(g.interiors for g in a_keep):
@@ -1399,7 +1431,7 @@ def _apply_hidden_pair(idf, a, b, inter, names, stats) -> bool:
     if pair_b:
         b_poly = _polygon_in_frame(ring_b, project_b)
         b_overlap_polys = [_polygon_in_frame(r, project_b) for r in overlap_rings if len(r) >= 3]
-        b_rest = _polygon_parts(b_poly.difference(unary_union(b_overlap_polys)))
+        b_rest = _polygon_parts(_remainder(b_poly, unary_union(b_overlap_polys)))
         b_keep = [g for g in b_rest if g.area >= MIRROR_NEAR_SAME_AREA_M2]
         stats["remainders_dropped"] += len(b_rest) - len(b_keep)
         if any(g.interiors for g in b_keep):
