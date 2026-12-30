@@ -17,7 +17,7 @@ from shapely.ops import nearest_points, split, unary_union
 from shapely.validation import make_valid
 from shapely import set_precision
 
-ROOT = pathlib.Path(r"C:\Users\o_iseri\Desktop\OpenUBEM")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from openubem.geometry.european_residential import (

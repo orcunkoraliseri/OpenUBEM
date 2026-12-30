@@ -99,7 +99,7 @@ from scripts.run_eu_s2_campaign import (
 # location above; still a read-only import, not edited, so the substantive
 # constraint holds regardless of the file named.
 
-ROOT = pathlib.Path(r"C:\Users\o_iseri\Desktop\OpenUBEM")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 CUTTER_PATH = ROOT / "scripts" / "eu21" / "07_nocore_tests.py"
 EU11 = ROOT / "openubem" / "outputs" / "eu_evidence" / "EU-11"
 OUT_DIR = ROOT / "openubem" / "outputs" / "eu_evidence" / "EU-21" / "interzone_rootcause"

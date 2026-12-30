@@ -24,7 +24,7 @@ from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.ops import split as _shp_split
 from shapely.ops import unary_union
 
-ROOT = pathlib.Path(r"C:\Users\o_iseri\Desktop\OpenUBEM")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 RULES_DIR = ROOT / "docs" / "docs_ACTIVE" / "europeanLocations" / "rules"

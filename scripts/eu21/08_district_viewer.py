@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 
 import geopandas as gpd
 
-ROOT = pathlib.Path(r"C:\Users\o_iseri\Desktop\OpenUBEM")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 

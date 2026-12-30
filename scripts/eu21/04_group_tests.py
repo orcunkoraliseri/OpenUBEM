@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from shapely.affinity import translate
 from shapely.geometry import Polygon
 
-ROOT = pathlib.Path(r"C:\Users\o_iseri\Desktop\OpenUBEM")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 RULES_DIR = ROOT / "docs" / "docs_ACTIVE" / "europeanLocations" / "rules"

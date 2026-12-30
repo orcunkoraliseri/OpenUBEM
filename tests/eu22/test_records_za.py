@@ -111,9 +111,26 @@ def test_overrides_land_in_records():
         assert record["u_window_w_m2k"] == pytest.approx(entry["values"]["u_window_w_m2k"]["value"], abs=1e-6)
 
 
+def _assert_same(a, b):
+    # Last-digit differences between Windows and macOS are allowed, nothing more.
+    if isinstance(a, dict):
+        assert isinstance(b, dict) and a.keys() == b.keys()
+        for key in a:
+            _assert_same(a[key], b[key])
+    elif isinstance(a, list):
+        assert isinstance(b, list) and len(a) == len(b)
+        for x, y in zip(a, b):
+            _assert_same(x, y)
+    elif isinstance(a, float):
+        assert a == pytest.approx(b, rel=1e-12, abs=0)
+    else:
+        assert a == b
+
+
 def test_committed_records_equal_rebuild(tmp_path):
     out = build_records(SPEC, tmp_path / "tabula_archetypes_za.json")
-    assert json.loads(out.read_text(encoding="utf-8")) == json.loads((DATA_DIR / "tabula_archetypes_za.json").read_text(encoding="utf-8"))
+    rebuilt = json.loads(out.read_text(encoding="utf-8"))
+    _assert_same(rebuilt, json.loads((DATA_DIR / "tabula_archetypes_za.json").read_text(encoding="utf-8")))
 
 
 def test_print_table(capsys):

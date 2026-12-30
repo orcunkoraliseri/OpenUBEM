@@ -4,13 +4,14 @@ import math
 import os
 import re
 import sys
+from pathlib import Path
 
 import pandas as pd
 from shapely.affinity import translate
 from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
-ROOT = "C:/Users/o_iseri/Desktop/OpenUBEM/"
+ROOT = str(Path(__file__).resolve().parents[2]) + "/"
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 from openubem.geometry import european_nocore as N

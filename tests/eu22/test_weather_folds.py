@@ -117,7 +117,8 @@ def test_converted_year_has_8760_rows_and_drops_29_february(fold, survey, tmp_pa
 
 def test_original_folds_keep_their_year_candidates():
     targets = converter.load_fold_targets()
-    assert set(targets) <= set(EXPECTED)
+    # Seoul ("kr") was dropped on 2026-10-09 (D-EU-162); its registry entry has no weather file.
+    assert set(targets) - {"kr"} <= set(EXPECTED)
     for fold in ("es", "uk", "it"):
         entry = {"start_year": 2009, "end_year": 2010, "survey_year": None}
         assert converter.candidate_years(entry) == [2009, 2010]

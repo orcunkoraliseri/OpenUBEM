@@ -19,7 +19,7 @@ import pandas as pd
 from shapely.geometry import Polygon
 from shapely.ops import unary_union
 
-ROOT = "C:/Users/o_iseri/Desktop/OpenUBEM/"
+ROOT = str(Path(__file__).resolve().parents[2]) + "/"
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 

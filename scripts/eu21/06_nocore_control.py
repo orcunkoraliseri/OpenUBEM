@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 
 from shapely.geometry import MultiPolygon, Polygon, box
 
-ROOT = pathlib.Path(r"C:\Users\o_iseri\Desktop\OpenUBEM")
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 IN_JSON = ROOT / "openubem" / "outputs" / "eu_evidence" / "EU-21" / "rules_tests" / "test_01.json"

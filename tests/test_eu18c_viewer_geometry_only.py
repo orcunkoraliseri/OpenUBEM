@@ -22,6 +22,9 @@ from scripts.run_eu_s2_district_campaign import DISTRICTS
 
 VIEWER_DIR = REPO_ROOT / "docs" / "docs_ACTIVE" / "europeanLocations" / "outputs_3D"
 
+# Seoul was dropped from the arc on 2026-10-09 (D-EU-162) and has no viewer.
+DROPPED_DISTRICTS = {"KR-SEO-MAPO"}
+
 FORBIDDEN_RE = re.compile(r"eplus|severe|fatal|weather|epw|job.?id", re.IGNORECASE)
 
 # T03(b): 2 per district, massing boxes where the 10-06 scene has them (GB has none) -- fixed at generation
@@ -63,7 +66,7 @@ def _district_center(district: str) -> tuple[float, float]:
     return (minx + maxx) / 2.0, (miny + maxy) / 2.0
 
 
-@pytest.mark.parametrize("district", sorted(DISTRICTS))
+@pytest.mark.parametrize("district", sorted(set(DISTRICTS) - DROPPED_DISTRICTS))
 def test_viewer_html_has_zero_forbidden_terms(district: str):
     text = _viewer_path(district).read_text(encoding="utf-8")
     matches = FORBIDDEN_RE.findall(text)

@@ -1,5 +1,5 @@
 import json, sys, csv, collections, statistics
-sys.path.insert(0, r"C:\Users\o_iseri\Desktop\OpenUBEM")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[2]))
 from pathlib import Path
 import geopandas as gpd
 import shapely
@@ -14,7 +14,7 @@ from openubem.geometry.european_residential import (
     _ray_sector_cuts,
 )
 
-ROOT = Path(r"C:\Users\o_iseri\Desktop\OpenUBEM")
+ROOT = Path(__file__).resolve().parents[2]
 EU02 = ROOT / "openubem" / "outputs" / "eu02"
 EU20 = ROOT / "openubem" / "outputs" / "eu_evidence" / "EU-20"
 OUT = Path(__file__).with_name("group_plans.json")

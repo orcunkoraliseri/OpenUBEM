@@ -2,7 +2,7 @@ import csv, json, html, pathlib, statistics
 import importlib.util as ilu
 from shapely.affinity import translate as _translate
 
-REPO = pathlib.Path(r"C:/Users/o_iseri/Desktop/OpenUBEM")
+REPO = pathlib.Path(__file__).resolve().parents[2]
 EU20 = REPO / "openubem/outputs/eu_evidence/EU-20"
 FROZEN = REPO / "docs/docs_ACTIVE/europeanLocations/rules/RULES_dwelling_layout_scheme_2026-08-28.html"
 OUT = REPO / "docs/docs_ACTIVE/europeanLocations/rules/RULES_dwelling_layout_groups_2026-09-01.html"

@@ -43,7 +43,7 @@ from scripts.eu_idf_plan_reader import load_prepared_buildings, read_building_pl
 from scripts.run_eu_s2_district_campaign import impute_from_neighbours
 from openubem.semantic.new_country_rules import NEW_COUNTRIES, new_country_rows
 
-REPO_ROOT = Path(os.environ.get("OPENUBEM_REPO_ROOT") or "C:/Users/o_iseri/Desktop/OpenUBEM")
+REPO_ROOT = Path(os.environ.get("OPENUBEM_REPO_ROOT") or Path(__file__).resolve().parents[1])
 FOUR_SITES = ("ES-MAD-BERRUGUETE", "FR-LYO-HAUTCOEURPENTES", "GB-LDN-STDUNSTANS", "IT-BOL-GALVANI2")
 
 

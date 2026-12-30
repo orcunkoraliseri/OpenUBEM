@@ -74,7 +74,7 @@ from scripts.run_eu_s2_district_campaign import (
     DISTRICTS, _gb_rows, _it_rows, _mapped_rows, _records, _valid_storeys,
 )
 
-REPO_ROOT = Path("C:/Users/o_iseri/Desktop/OpenUBEM")
+REPO_ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = REPO_ROOT / "openubem" / "outputs" / "eu_evidence" / "EU-17"
 
 CENSUS_FIELDNAMES = [

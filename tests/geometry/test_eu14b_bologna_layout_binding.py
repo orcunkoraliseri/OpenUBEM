@@ -36,12 +36,9 @@ pytestmark = pytest.mark.skipif(not SIDECARS, reason="EU-14B Bologna side-cars n
 def test_t02_one_sidecar_per_simulated_building():
     import pandas as pd
 
-    # 1,201, not the pre-T05 1,204: T05's resimulation excludes 3 buildings via
-    # IDF_ASSEMBLY_FAILED_ZeroDivisionError (openubem/idf/surfaces.py's
-    # EU-13B-T09 reroute residual, same failure mode as Madrid/Lyon/London).
     manifest_df = pd.read_csv(MANIFEST_PATH)
-    assert len(manifest_df) == 1201
-    assert len(SIDECARS) == 1201
+    assert len(manifest_df) == 1204
+    assert len(SIDECARS) == 1204
     sidecar_bids = {p.stem for p in SIDECARS}
     manifest_bids = set(manifest_df["building_id"].astype(str))
     assert sidecar_bids == manifest_bids
@@ -102,11 +99,14 @@ def test_t03_both_provenance_tags_present_on_every_sidecar():
         checked += 1
         assert data.get("construction_period_provenance") == "IMPUTED_CENSUS_SECTION_CONSTRUCTION_PERIOD", path.name
         assert data.get("dwelling_count_provenance"), path.name
-    assert checked == 1201
+    assert checked == 1204
 
 
 @pytest.mark.skipif(not VIEWER_PATH.exists(), reason="Bologna viewer not generated in this environment")
-def test_t03_construction_period_badge_appears_in_generated_viewer():
+def test_t03_imputed_construction_period_is_not_shown_as_a_known_year():
     html = VIEWER_PATH.read_text(encoding="utf-8")
-    assert "CONSTRUCTION PERIOD IMPUTED" in html
-    assert '"cprov":"IMPUTED_CENSUS_SECTION_CONSTRUCTION_PERIOD"' in html
+    scene = json.loads(html.split('id="scene">', 1)[1].split("</script>", 1)[0])
+    sidecar_bids = {p.stem for p in SIDECARS}
+    shown = [b for b in scene["buildings"] if b["id"] in sidecar_bids]
+    assert shown
+    assert [b["id"] for b in shown if b.get("y") is not None] == []

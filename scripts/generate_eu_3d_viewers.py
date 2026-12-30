@@ -33,7 +33,7 @@ import scripts.eu_idf_plan_reader as READER
 from scripts.cluster.harvest_eu11_district import NEW_SITES
 from scripts.eu_idf_plan_reader import BuildingPlan, ZonePlan, load_manifest, load_prepared_buildings, parse_idf_floor_zones, read_building_plan
 
-REPO_ROOT = Path("C:/Users/o_iseri/Desktop/OpenUBEM")
+REPO_ROOT = Path(__file__).resolve().parents[1]
 EU17_ROOT = REPO_ROOT / "openubem" / "outputs" / "eu_evidence" / "EU-17"
 EU11_ROOT = REPO_ROOT / "openubem" / "outputs" / "eu_evidence" / "EU-11"
 WIN_TAG = "_win_2026-10-06"
