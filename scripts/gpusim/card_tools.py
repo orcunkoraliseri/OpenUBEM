@@ -246,6 +246,8 @@ class LaunchGuard:
     One launch is one simulated day for every home of the batch. Windows resets
     a card that drives a screen when a launch takes about 2 seconds, so the cap
     starts low, grows while launches are short and shrinks when they are long.
+    A slow launch lowers the ceiling; fast launches at the ceiling raise it
+    again, but never above ``hard``, the limit left by a batch that did not fit.
     The cap and the homes that stopped the card are kept in ``path``.
     """
 
@@ -253,6 +255,7 @@ class LaunchGuard:
         self.path = path
         self.zone_cap = FIRST_ZONE_CAP
         self.ceiling = MAX_ZONE_CAP
+        self.hard = MAX_ZONE_CAP
         self.skip: dict[str, str] = {}
         self.max_launch_s = 0.0
         if path is None:
@@ -265,6 +268,7 @@ class LaunchGuard:
             self.ceiling = max(1, int(state["ceiling"]))
             self.zone_cap = max(1, min(int(state["zone_cap"]), self.ceiling))
             self.skip = dict(state["skip"])
+            self.hard = max(self.ceiling, int(state.get("hard", self.ceiling)))
         except (OSError, ValueError, KeyError, TypeError):
             pass
 
@@ -275,6 +279,8 @@ class LaunchGuard:
             self.zone_cap = max(1, int(zones * LAUNCH_TARGET_S / launch_s))
             self.ceiling = max(1, min(self.ceiling, zones))
         elif launch_s < LAUNCH_FAST_S and zones >= self.zone_cap // 2:
+            if zones >= self.ceiling // 2 and self.zone_cap >= self.ceiling:
+                self.ceiling = min(self.hard, int(self.ceiling * 1.5) + 1)
             self.zone_cap = min(self.ceiling, int(self.zone_cap * 1.5) + 1)
         self.save()
 
@@ -282,6 +288,7 @@ class LaunchGuard:
         """Cap future batches at ``zones`` after a batch that did not fit."""
         self.zone_cap = max(1, min(self.zone_cap, zones))
         self.ceiling = max(1, min(self.ceiling, int(zones * 1.5)))
+        self.hard = self.ceiling
         self.save()
 
     def exclude(self, name: str, reason: str) -> None:
@@ -292,7 +299,12 @@ class LaunchGuard:
     def save(self) -> None:
         if self.path is None:
             return
-        state = {"zone_cap": self.zone_cap, "ceiling": self.ceiling, "skip": self.skip}
+        state = {
+            "zone_cap": self.zone_cap,
+            "ceiling": self.ceiling,
+            "hard": self.hard,
+            "skip": self.skip,
+        }
         try:
             tmp = self.path.with_name(self.path.name + ".tmp")
             tmp.write_text(json.dumps(state), encoding="utf-8")

@@ -15,6 +15,7 @@ import sys
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import scripts.gpusim.check_windows as check
@@ -446,3 +447,36 @@ def test_us_compare_verdicts(tmp_path, capsys):
 
 def test_us_start_file_is_plain_ascii():
     assert (SCRIPTS / "run_us_windows.ps1").read_bytes().isascii()
+
+
+def test_launch_guard_recovers_after_one_slow_building(tmp_path):
+    guard = card_tools.LaunchGuard(tmp_path / "card_limit.json")
+    guard.observe(1.4, 3)
+    assert guard.ceiling == 3
+    for _ in range(40):
+        guard.observe(0.1, guard.zone_cap)
+    assert guard.zone_cap > 1_000
+
+
+def test_launch_guard_stays_below_a_batch_that_did_not_fit(tmp_path):
+    state = tmp_path / "card_limit.json"
+    guard = card_tools.LaunchGuard(state)
+    guard.shrink(200)
+    for _ in range(40):
+        guard.observe(0.1, guard.zone_cap)
+    assert guard.zone_cap == guard.ceiling == 300
+    again = card_tools.LaunchGuard(state, resume=True)
+    again.observe(0.1, 300)
+    assert again.ceiling == 300
+
+
+def test_reorder_zones_moves_every_surface_array():
+    item = {
+        "zones": [{"surfaces": [0, 1]}, {"surfaces": [2]}],
+        "dif_sky": np.array([0, 1, 2]),
+        "dif_horizon": np.array([0, 1, 2]),
+        "sunlit_u8": np.array([0, 1, 2]),
+    }
+    new = check.reorder_zones({"item": item}, [1, 0])["item"]
+    for key in ("dif_sky", "dif_horizon", "sunlit_u8"):
+        assert new[key].tolist() == [2, 0, 1]

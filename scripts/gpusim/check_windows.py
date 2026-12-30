@@ -338,7 +338,7 @@ def reorder_zones(entry: dict[str, Any], order: list[int]) -> dict[str, Any]:
     rows = np.concatenate([np.arange(starts[i], starts[i + 1]) for i in order])
     new = dict(item)
     new["zones"] = [item["zones"][i] for i in order]
-    for key in ("dif_sky", "sunlit_u8"):
+    for key in ("dif_sky", "dif_horizon", "sunlit_u8"):
         if new.get(key) is not None:
             new[key] = new[key][rows]
     return {**entry, "item": new}

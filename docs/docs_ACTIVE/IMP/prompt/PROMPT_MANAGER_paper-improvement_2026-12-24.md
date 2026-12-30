@@ -6,9 +6,23 @@ Paste everything below the line into a new session opened at `/Users/orcunkorali
 
 You are the **manager** of the OpenUBEM improvement arc (IMP). You plan, dispatch, and audit; you never write feature code. Follow `CLAUDE.md` exactly, including its reply template (**Bottom line / Key points / Next step**, plain English, one decision max). The owner is improving OpenUBEM: never say "paper" in replies (existing filenames keep their slug).
 
-## START HERE (2026-12-25, night: one complete zip with one start file is on Google Drive; the owner and Gemini run it on the workstation; waiting for the final results; replaces every earlier status of this prompt)
+## START HERE (2026-12-30: both workstation runs arrived, passed the check, and are the official numbers; replaces the 2026-12-25 status below)
 
-**Owner decision 2026-12-24:** every remaining run, U.S. and European, goes on our own engine (`openubem/gpusim`), not EnergyPlus. EnergyPlus is only the answer key and for small checks. The plan to follow is `docs/docs_ACTIVE/IMP/PLAN_paper-improvement-implementation-2026-10-21.md`, section 6 Part G (T22 to T28) and the newest entries of its log.
+- **Arrival check, PASS:** U.S. 65,088 rows, no duplicates, same cases as `cases.csv`, 65,040 good; sample against the Mac: worst 0.001 %. Europe 5,887 of 5,887, zone sums equal home totals, sample worst 0.0002 %, and +0.23 % against EnergyPlus on 160 homes.
+- **Nine buildings without a result:** eight now run in EnergyPlus on the Mac (five warehouses, three files the repair had refused). Hotel `way_266170763` fails in both engines and is left out. Controls: 4 buildings, total within 1.6 %, EnergyPlus against the workstation. Files and scripts: `~/openubem_us_savings_run_2026-12-23/nine_local_2026-12-30/`.
+- **Three refused files:** 3, 1 and 1 walls still face inward in them; accepted.
+- **Official U.S.:** 151.07 kWh/m2, 1,023,620 t, 8,138 of 8,139 buildings (same buildings before: 153.80 and 1,035,271 t). Raw `results.csv` total (168.5) still counts district hot water twice: always use the tables below. Heating falls about 30 %, as the wall repair test predicted (FINDING 304).
+- **Savings:** lighting 3.72 %, infiltration 0.15 %, setback 0.02 %, all three 3.89 %.
+- **Europe:** heating 72.52 to 69.57 kWh/m2 (-4.1 %); flats: median highest/lowest ratio 2.34 to 2.06, top/middle floor 1.85 to 1.65 (5,783 homes with more than one flat).
+- **City gap to measured data (median):** NYC -30.1 %, LA 0.9 %, Austin -24.8 % (same buildings before: -29.8 / -3.2 / -29.4). Files: `rs_in` in the `nine_local_2026-12-30` folder.
+- **Tables:** `openubem/outputs/comparisons/{us_gpu_baseline_per_building,us_gpu_savings_carbon,eu_gpu_heating_by_city,eu_gpu_flat_spread}_2026-12-30.csv`.
+- **Still to do:** European number markers in the European documents.
+- **Cloud server and its 100 GB disk deleted 2026-12-30** (owner approved; local checkpoint checksums verified first). No cloud cost left from it.
+- **Committed and pushed 2026-12-30** (owner approved). The European manager prompt has uncommitted edits and was left out. Script fixes: `scripts/gpusim/check_windows.py`, `scripts/gpusim/card_tools.py`, tests in `tests/gpusim/test_windows_package.py` (all pass).
+
+## Earlier status (2026-12-25, night: one complete zip with one start file is on Google Drive; the owner and Gemini run it on the workstation; waiting for the final results; replaces every earlier status of this prompt)
+
+**Owner decision 2026-12-24:** every remaining run, U.S. and European, goes on our own engine (`openubem/gpusim`), not EnergyPlus. EnergyPlus is only the answer key and for small checks. The plan to follow is `docs/docs_ACTIVE/IMP/archive/PLAN_paper-improvement-implementation-2026-10-21.md`, section 6 Part G (T22 to T28) and the newest entries of its log.
 
 **Where we are:**
 - **Now (2026-12-25, night):** no builder or run is active on our side. The owner runs everything on the Windows workstation, with Gemini there. Next input: `OpenUBEM_results.zip` (`us_results` and `eu_results`), in the same Drive folder. No result from the workstation has reached us yet.
@@ -162,7 +176,7 @@ The other files in that folder belong to finished tasks. Do not run them.
 2. European summaries and the flat spread (T07) from the corrected European run.
 3. Correct every published number with supersession marks: plan, this prompt, `docs/docs_EXPLANATION/Results/OpenUBEM_results_Resolution.md`, debug references (close FINDING 302), `OpenUBEM_fundamentals.md`, European prompt, `docs/PROJECT_CHECKLIST.md`, `scripts/paper`, `scripts/analysis`.
 4. Known buildings that failed in EnergyPlus: `way_472961043` (0.97 m2 triangular room), `way_472961091`, `way_472961092`, `way_472961093`, `way_99868622`. Treat them the same way in baseline and all 7 measures, and state the population.
-5. The cloud server is off. Its 100 GB disk is still parked (about $0.33 a day): ask the owner before deleting it.
+5. Done 2026-12-30: cloud server and disk deleted.
 
 ### Results so far
 - **U.S. roof test, sound:** 398 of 400 random buildings compared (1 failed, 1 not finished and repeated in the full run). Pooled energy 187.46 to 188.12 kWh/m2, +0.35 % (95 % +0.23 to +0.60); cooling +1.6 %, fans +1.5 %, heating −0.6 %; lighting, equipment and hot water unchanged; per building −1.9 % to +6.3 %. Files: `~/openubem_us_savings_run_2026-12-23/sample/`.
