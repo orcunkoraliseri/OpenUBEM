@@ -21,6 +21,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import re
 import statistics
 import subprocess
@@ -1115,6 +1116,77 @@ def _clip_zone_horizontals_to_own_polygon(idf, dwelling_polygons) -> dict:
     return stats
 
 
+ROOF_GAP_TRIGGER_M2 = 0.5
+
+
+def _roof_snapshot(idf) -> list[dict]:
+    """The roofs as extruded, before ``intersect_match`` cuts them."""
+    return [
+        {
+            "name": str(s.Name), "zone": str(s.Zone_Name), "construction": str(s.Construction_Name),
+            "sun": str(s.Sun_Exposure), "wind": str(s.Wind_Exposure), "ring": [tuple(p) for p in s.coords],
+        }
+        for s in idf.idfobjects["BUILDINGSURFACE:DETAILED"]
+        if str(s.Surface_Type).upper() == "ROOF"
+    ]
+
+
+def _restore_lost_roofs(idf, snapshot: list[dict]) -> dict:
+    """Put back roof area that cutting and clipping removed (FINDING 309).
+
+    Flats that only touch along an edge can be cut against each other on rounding
+    noise. The pieces are then slivers or a neighbour's outline, and the clean-up
+    steps drop them all. Roofs and ceilings already lying over the same spot of
+    the zone count as cover.
+    """
+    from shapely.ops import unary_union
+
+    stats = {"roofs_restored": 0, "area_m2": 0.0}
+    if os.environ.get("OPENUBEM_EU_RESTORE_ROOFS", "1") == "0":
+        return stats
+    bsds = idf.idfobjects["BUILDINGSURFACE:DETAILED"]
+    names = {str(s.Name).upper() for s in bsds}
+    tops = [
+        (str(s.Zone_Name).upper(), [tuple(p) for p in s.coords])
+        for s in bsds if str(s.Surface_Type).upper() in ("ROOF", "CEILING")
+    ]
+    for item in snapshot:
+        ring = item["ring"]
+        z = sum(p[2] for p in ring) / len(ring)
+        own = Polygon([(p[0], p[1]) for p in ring])
+        if not own.is_valid:
+            continue
+        cover = []
+        for zone, other in tops:
+            if zone != item["zone"].upper() or len(other) < 3 or abs(sum(p[2] for p in other) / len(other) - z) > 0.01:
+                continue
+            piece = Polygon([(p[0], p[1]) for p in other])
+            cover.append((piece if piece.is_valid else piece.buffer(0)).buffer(0.001))
+        missing = own.difference(unary_union(cover)) if cover else own
+        if missing.area <= ROOF_GAP_TRIGGER_M2:
+            continue
+        for part in _polygon_parts(missing):
+            if part.area < CLIP_MIN_PIECE_M2:
+                continue
+            name, k = item["name"], 0
+            while name.upper() in names:
+                k += 1
+                name = f"{item['name']}_R{k}"
+            names.add(name.upper())
+            part = orient(Polygon(part.exterior), 1.0 if own.exterior.is_ccw else -1.0)
+            whole = missing.equals(own)
+            coords = ring if whole else [(x, y, z) for x, y in list(part.exterior.coords)[:-1]]
+            roof = idf.newidfobject(
+                "BUILDINGSURFACE:DETAILED", Name=name, Surface_Type="roof", Construction_Name=item["construction"],
+                Zone_Name=item["zone"], Outside_Boundary_Condition="outdoors",
+                Sun_Exposure=item["sun"], Wind_Exposure=item["wind"],
+            )
+            roof.setcoords(coords)
+            stats["roofs_restored"] += 1
+            stats["area_m2"] += part.area
+    return stats
+
+
 def _own_polygons_by_zone(zones) -> dict:
     out = {}
     for z in zones:
@@ -1894,12 +1966,19 @@ def build_idf_for_building(
         if coords:
             zone["coords_m"] = _drop_redundant_ring_vertices(coords)
     _frozen_extrusion = _surfaces._extrude_zone_groups
-    _surfaces._extrude_zone_groups = _extrude_zone_groups_per_storey
+    roofs: list[dict] = []
+
+    def _extrude_and_remember_roofs(target, valid_zones, exc):
+        _extrude_zone_groups_per_storey(target, valid_zones, exc)
+        roofs.extend(_roof_snapshot(target))
+
+    _surfaces._extrude_zone_groups = _extrude_and_remember_roofs
     try:
         extrude_geometry(idf, zones, context or [])
     finally:
         _surfaces._extrude_zone_groups = _frozen_extrusion
     _clip_zone_horizontals_to_own_polygon(idf, _own_polygons_by_zone(zones))
+    _restore_lost_roofs(idf, roofs)
     # FINDING 210 residual (D-EU-42/D-EU-43 [OPEN] correction, 2026-08-31 root-cause
     # pass): geomeppy's own intersect_match (surfaces.py:866, non-editable, D-EU-41)
     # inserts new boundary vertices from live floating-point intersection arithmetic
