@@ -86,16 +86,18 @@ OpenUBEM has been executed and verified across **10 residential districts in 10 
 
 | District | Location | Buildings Simulated | Heating EUI (kWh/m²·a) | Weather Dataset | Interactive 3D Viewer |
 |---|---|---|---|---|:---:|
-| `ES-MAD-BERRUGUETE` | Madrid, Spain | 1,119 | **68.77** | ERA5 2010 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_ES-MAD-BERRUGUETE_viewer.html) |
-| `FR-LYO-HAUTCOEURPENTES` | Lyon, France | 501 | **57.81** | ERA5 2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_FR-LYO-HAUTCOEURPENTES_viewer.html) |
-| `GB-LDN-STDUNSTANS` | London, UK | 1,215 | **68.31** | ERA5 2015 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_GB-LDN-STDUNSTANS_viewer.html) |
+| `ES-MAD-BERRUGUETE` | Madrid, Spain | 1,119 | **62.45** | ERA5 2010 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_ES-MAD-BERRUGUETE_viewer.html) |
+| `FR-LYO-HAUTCOEURPENTES` | Lyon, France | 501 | **54.32** | ERA5 2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_FR-LYO-HAUTCOEURPENTES_viewer.html) |
+| `GB-LDN-STDUNSTANS` | London, UK | 1,215 | **65.18** | ERA5 2015 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_GB-LDN-STDUNSTANS_viewer.html) |
 | `IT-BOL-GALVANI2` | Bologna, Italy | 1,035 | **58.16** | ERA5 2014 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_IT-BOL-GALVANI2_viewer.html) |
-| `AT-VIE-RUDOLFSHEIM` | Vienna, Austria | 517 | **77.58** | ERA5 2008 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_AT-VIE-RUDOLFSHEIM_viewer.html) |
-| `FI-HEL-KALLIO` | Helsinki, Finland | 542 | **96.42** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_FI-HEL-KALLIO_viewer.html) |
-| `HU-BUD-ERZSEBETVAROS` | Budapest, Hungary | 757 | **63.36** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_HU-BUD-ERZSEBETVAROS_viewer.html) |
-| `CA-MTL-PLATEAU` | Montréal, Canada | 701 | **140.90** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_CA-MTL-PLATEAU_viewer.html) |
-| `AM-EVN-NORNORK` | Yerevan, Armenia | 535 | **48.52** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_AM-EVN-NORNORK_viewer.html) |
+| `AT-VIE-RUDOLFSHEIM` | Vienna, Austria | 517 | **70.68** | ERA5 2008 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_AT-VIE-RUDOLFSHEIM_viewer.html) |
+| `FI-HEL-KALLIO` | Helsinki, Finland | 542 | **95.75** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_FI-HEL-KALLIO_viewer.html) |
+| `HU-BUD-ERZSEBETVAROS` | Budapest, Hungary | 757 | **60.87** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_HU-BUD-ERZSEBETVAROS_viewer.html) |
+| `CA-MTL-PLATEAU` | Montréal, Canada | 701 | **137.44** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_CA-MTL-PLATEAU_viewer.html) |
+| `AM-EVN-NORNORK` | Yerevan, Armenia | 535 | **46.39** | TMYx 2009-2023 | [Launch 3D](docs/docs_ACTIVE/europeanLocations/outputs_3D/eu_AM-EVN-NORNORK_viewer.html) |
 | `ZA-CPT-WOODSTOCK` | Cape Town, South Africa | 524 | **54.15** | TMYx 2009-2023 | *Internal Only (Licence)* |
+
+Heating values updated 2026-12-30: eight districts were re-run with sunlit roofs on the OpenUBEM GPU engine (`openubem/gpusim`), with total heating within 0.3 % of EnergyPlus on a 160-home sample. Bologna and Cape Town keep their EnergyPlus values from before this fix. The images above and the 3D viewers still show the earlier values.
 
 ---
 

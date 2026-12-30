@@ -2,7 +2,7 @@
 
 > **REOPENED 2026-10-08** — moved back to `docs/docs_ACTIVE/europeanLocations/` on the owner's request; the archive line below is history.
 >
-> **ARCHIVED 2026-10-08** to `docs/docs_DONE/SETUP/europeanLocations/`. Final results: `results/EU11_results_2026-10-08_*` (Madrid 68.774 / 1,119 · Lyon 57.810 / 501 · London 68.307 / 1,215 · Bologna 58.164 / 1,035 · fleet 62.626 / 3,870). Bologna files under `openubem/outputs/eu_evidence/EU-11/` stay frozen until the GSS Canada 4J session reports done.
+> **ARCHIVED 2026-10-08** to `docs/docs_DONE/SETUP/europeanLocations/`. Final results: `results/EU11_results_2026-10-08_*` (Madrid 68.774 / 1,119 · Lyon 57.810 / 501 · London 68.307 / 1,215 · Bologna 58.164 / 1,035 · fleet 62.626 / 3,870). Bologna files under `openubem/outputs/eu_evidence/EU-11/` stay frozen until the GSS Canada 4J session reports done. ⚠ EU heating superseded 2026-12-30 (sunlit roofs, own GPU engine): Madrid 62.45, Lyon 54.32, London 65.18 kWh/m²; `openubem/outputs/comparisons/eu_gpu_heating_by_city_2026-12-30.csv`.
 
 🔴 **CLOSED 2026-09-09.** Closed, reopened the same day for `T06b`, `T07`, `T08` of
 `implementation/DONE/PLAN_eu-recut-95pct-2026-09-08.md`, then closed again once all three landed. Read-only:

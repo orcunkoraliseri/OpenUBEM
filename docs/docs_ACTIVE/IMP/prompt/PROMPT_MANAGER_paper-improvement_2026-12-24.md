@@ -16,9 +16,9 @@ You are the **manager** of the OpenUBEM improvement arc (IMP). You plan, dispatc
 - **Europe:** heating 72.52 to 69.57 kWh/m2 (-4.1 %); flats: median highest/lowest ratio 2.34 to 2.06, top/middle floor 1.85 to 1.65 (5,783 homes with more than one flat).
 - **City gap to measured data (median):** NYC -30.1 %, LA 0.9 %, Austin -24.8 % (same buildings before: -29.8 / -3.2 / -29.4). Files: `rs_in` in the `nine_local_2026-12-30` folder.
 - **Tables:** `openubem/outputs/comparisons/{us_gpu_baseline_per_building,us_gpu_savings_carbon,eu_gpu_heating_by_city,eu_gpu_flat_spread}_2026-12-30.csv`.
-- **Still to do:** European number markers in the European documents.
+- **European documents marked 2026-12-30** (README, state, checklist, city plans, European prompt). **Still to do:** the 3D viewers, plan pages and README images still show the old European heating.
 - **Cloud server and its 100 GB disk deleted 2026-12-30** (owner approved; local checkpoint checksums verified first). No cloud cost left from it.
-- **Committed and pushed 2026-12-30** (owner approved). The European manager prompt has uncommitted edits and was left out. Script fixes: `scripts/gpusim/check_windows.py`, `scripts/gpusim/card_tools.py`, tests in `tests/gpusim/test_windows_package.py` (all pass).
+- **Committed and pushed 2026-12-30** (owner approved). The European manager prompt also has older edits that stay uncommitted; only the number marks were committed. Script fixes: `scripts/gpusim/check_windows.py`, `scripts/gpusim/card_tools.py`, tests in `tests/gpusim/test_windows_package.py` (all pass).
 
 ## Earlier status (2026-12-25, night: one complete zip with one start file is on Google Drive; the owner and Gemini run it on the workstation; waiting for the final results; replaces every earlier status of this prompt)
 
@@ -199,7 +199,7 @@ The other files in that folder belong to finished tasks. Do not run them.
 - **T12 envelope measure:** not built; three measures kept (D-IMP-02).
 - **T21 full fast run:** not run, see "Rules that still hold". Processor and T4 results also differ (worst building 48 % on cooling); cause not looked at.
 - Adopted EnergyPlus U.S. baseline (D-IMP-05, untouched): **154.10 kWh/m² over 8,139 buildings, carbon 1,037,572 t** (`openubem/outputs/comparisons/paper_dhw-fix_summary_2026-10-21.json`). City errors NYC −29.8 %, LA −3.2 %, Austin −29.4 %; R² 0.882 / 0.900 / 0.715.
-- EU flat spread (T07): 7,253 / 7,253 buildings pass; median spread ratio 2.54, top ÷ middle 1.99.
+- EU flat spread (T07): 7,253 / 7,253 buildings pass; median spread ratio 2.54, top ÷ middle 1.99. ⚠ superseded 2026-12-30 for the 8 re-run cities: 2.06 and 1.65 (old, same homes: 2.34 and 1.85); `openubem/outputs/comparisons/eu_gpu_flat_spread_2026-12-30.csv`.
 - Release list (T11): 19,583 files, 16,308 releasable / 3,275 not; no UK files; Cape Town never releasable.
 - Retrofit check (T09): setback applied to 8,071 buildings (0.056 K delta).
 
