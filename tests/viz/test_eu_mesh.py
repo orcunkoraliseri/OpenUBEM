@@ -9,7 +9,9 @@ import shutil
 import subprocess
 
 import numpy as np
+import pandas as pd
 import pytest
+from shapely.geometry import box
 
 pytest.importorskip("_openubem_rust")
 
@@ -308,3 +310,51 @@ def test_pascal_window_goes_on_the_wall_that_has_the_hole(tmp_path):
     assert len(walls[2]["children"]) == 1 and walls[6]["children"] == []
     assert [item["why"] for item in report["unwritten"]] == ["not a rectangle"]
     assert report["lost"] == []
+
+
+def _city_with_results(tmp_path, monkeypatch, updated_rows):
+    monkeypatch.setattr(eu_mesh, "EU11_ROOT", tmp_path)
+    monkeypatch.setattr(eu_mesh, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(eu_mesh, "HEATING_UPDATE", tmp_path / "spread_2026-12-30.csv")
+    monkeypatch.setattr(eu_mesh, "_tree_home", lambda *args: {"proof": None})
+    city = eu_mesh.City("XX-TEST", "Test", "2026-10-10", "licence", "datasets")
+    city.tree_dir.mkdir()
+    city.run_manifest.write_text("building_id,idf_sha256\n1,a\n2,b\n")
+    (city.tree_dir / "prepared_buildings.csv").write_text("building_id,stem\n1,a\n2,b\n")
+    city.results.write_text(
+        "district,building_id,has_result,eui_heating_kwh_m2,floor_area_m2\n"
+        "XX-TEST,1,True,11.0,100\nXX-TEST,2,True,12.0,100\n"
+    )
+    eu_mesh.HEATING_UPDATE.write_text("site,building_id,eui_kwh_m2\n" + updated_rows)
+    return city
+
+
+def _page_date(city, monkeypatch):
+    listed = pd.DataFrame(
+        [{"building_id": b, "height_m": 9.0, "height_source": "measured (source)", "storey_count": 3, "levels": 3,
+          "footprint_area_m2": 50.0, "year_built": 1990, "use": "residential"} for b in ("1", "2")]
+    )
+    records = {"listed": listed, "shapes": {b: box(0, 0, 1, 1) for b in ("1", "2")}, "excluded_why": {}}
+    monkeypatch.setattr(eu_mesh, "city_records", lambda city: records)
+    monkeypatch.setattr(eu_mesh, "build", lambda paths: [])
+    monkeypatch.setattr(eu_mesh_page, "_left_out", lambda city: {})
+    monkeypatch.setattr(eu_mesh_page, "_no_result_reasons", lambda city: {})
+    return eu_mesh_page.collect_page(city).meta["results_date"]
+
+
+def test_uncovered_city_keeps_its_own_heating_and_date(tmp_path, monkeypatch):
+    city = _city_with_results(tmp_path, monkeypatch, "YY-OTHER,1,99.0\n")
+    assert list(eu_mesh.home_models(city)["heat"]) == [11.0, 12.0]
+    assert _page_date(city, monkeypatch) == "10 October 2026"
+
+
+def test_covered_city_takes_the_updated_heating_and_date(tmp_path, monkeypatch):
+    city = _city_with_results(tmp_path, monkeypatch, "XX-TEST,1,21.0\nXX-TEST,2,22.0\n")
+    assert list(eu_mesh.home_models(city)["heat"]) == [21.0, 22.0]
+    assert _page_date(city, monkeypatch) == "30 December 2026"
+
+
+def test_partly_covered_city_is_refused(tmp_path, monkeypatch):
+    city = _city_with_results(tmp_path, monkeypatch, "XX-TEST,1,21.0\n")
+    with pytest.raises(ValueError, match="XX-TEST: 1 homes have no updated heating, first 2"):
+        eu_mesh.home_models(city)

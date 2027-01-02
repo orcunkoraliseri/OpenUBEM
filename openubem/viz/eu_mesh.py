@@ -218,8 +218,14 @@ def home_models(city: City) -> pd.DataFrame:
         fixed = pd.read_csv(FIXED_DIR / "manifest_all_193.csv", dtype=str)
         fixed = fixed[fixed["district"] == city.site].set_index("building_id")
     heating = updated_heating(city)
+    results = city_results(city)
+    covered = not heating.empty
+    if covered:
+        missing = [bid for bid in results["building_id"] if bid not in heating.index]
+        if missing:
+            raise ValueError(f"{city.site}: {len(missing)} homes have no updated heating, first {missing[0]}")
     homes = []
-    for result in city_results(city).itertuples():
+    for result in results.itertuples():
         source = getattr(result, "eui_source", f"win_{city.stamp}")
         if source == f"win_{city.stamp}":
             home = _tree_home(city, result, run, stems)
@@ -229,7 +235,8 @@ def home_models(city: City) -> pd.DataFrame:
             home = {"stem": None, "path": "", "tree": None, "shift": (0.0, 0.0), "proof": None,
                     "why": f"unknown result source {source}"}
         homes.append(
-            {"building_id": result.building_id, "heat": float(heating[result.building_id]),
+            {"building_id": result.building_id,
+             "heat": float(heating[result.building_id] if covered else result.eui_heating_kwh_m2),
              "area": result.floor_area_m2, **home}
         )
     return pd.DataFrame(homes)

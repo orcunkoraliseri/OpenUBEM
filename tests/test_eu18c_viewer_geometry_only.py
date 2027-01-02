@@ -16,6 +16,7 @@ import geopandas as gpd
 import pandas as pd
 import pytest
 
+from scripts import generate_eu_3d_viewers as viewers
 from scripts.eu_idf_plan_reader import read_building_plan
 from scripts.generate_eu_3d_viewers import EU11_ROOT, REPO_ROOT, WIN_TAG, _scene_ring
 from scripts.run_eu_s2_district_campaign import DISTRICTS
@@ -132,3 +133,36 @@ def test_scene_polygons_match_idf_right_now(district: str, building_id: str, exp
             assert storey_payload["c"]["r"] == expected_ring
         else:
             assert storey_payload["c"] is None
+
+
+def _eui_files(tmp_path, monkeypatch, updated_rows):
+    monkeypatch.setattr(viewers, "RESULTS_DIR", tmp_path)
+    monkeypatch.setattr(viewers, "HEATING_UPDATE", tmp_path / "spread.csv")
+    viewers.HEATING_UPDATE.write_text("site,building_id,eui_kwh_m2\n" + updated_rows)
+    per_home = tmp_path / "per_home.csv"
+    per_home.write_text(
+        "district,building_id,has_result,eui_heating_kwh_m2\nXX,1,True,11.0\nXX,2,True,12.0\n"
+    )
+    return per_home
+
+
+def test_eui_of_an_uncovered_district_is_unchanged(tmp_path, monkeypatch):
+    per_home = _eui_files(tmp_path, monkeypatch, "YY,1,99.0\n")
+    assert viewers._load_eu11_eui("XX", per_home) == ({"1": 11.0, "2": 12.0}, False)
+
+
+def test_eui_from_another_results_folder_is_unchanged(tmp_path, monkeypatch):
+    per_home = _eui_files(tmp_path, monkeypatch, "XX,1,21.0\nXX,2,22.0\n")
+    monkeypatch.setattr(viewers, "RESULTS_DIR", tmp_path / "elsewhere")
+    assert viewers._load_eu11_eui("XX", per_home) == ({"1": 11.0, "2": 12.0}, False)
+
+
+def test_eui_of_a_covered_district_is_updated(tmp_path, monkeypatch):
+    per_home = _eui_files(tmp_path, monkeypatch, "XX,1,21.0\nXX,2,22.0\n")
+    assert viewers._load_eu11_eui("XX", per_home) == ({"1": 21.0, "2": 22.0}, True)
+
+
+def test_eui_with_a_partial_gap_is_refused(tmp_path, monkeypatch):
+    per_home = _eui_files(tmp_path, monkeypatch, "XX,1,21.0\n")
+    with pytest.raises(ValueError, match="XX: 1 homes have no updated heating, first 2"):
+        viewers._load_eu11_eui("XX", per_home)

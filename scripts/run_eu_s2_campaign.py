@@ -33,7 +33,7 @@ from pathlib import Path
 
 import geopandas as gpd
 import pandas as pd
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import LineString, Polygon, box
 from shapely.geometry.polygon import orient
 
 from openubem.acquisition.european_weather import sha256_file
@@ -1136,6 +1136,19 @@ def _roof_snapshot(idf) -> list[dict]:
     ]
 
 
+def _split_holes(polygon) -> list:
+    if not polygon.interiors:
+        return [polygon]
+    x = Polygon(polygon.interiors[0]).centroid.x
+    minx, miny, maxx, maxy = polygon.bounds
+    return [
+        piece
+        for half in (box(minx, miny, x, maxy), box(x, miny, maxx, maxy))
+        for part in _polygon_parts(polygon.intersection(half))
+        for piece in _split_holes(part)
+    ]
+
+
 def _restore_lost_roofs(idf, snapshot: list[dict]) -> dict:
     """Put back roof and ground-floor area that cutting and clipping removed (FINDING 309).
 
@@ -1155,7 +1168,10 @@ def _restore_lost_roofs(idf, snapshot: list[dict]) -> dict:
         (str(s.Surface_Type).upper() == "FLOOR", str(s.Zone_Name).upper(), [tuple(p) for p in s.coords])
         for s in bsds if str(s.Surface_Type).upper() in ("ROOF", "CEILING", "FLOOR")
     ]
+    zones = {str(z.Name).upper() for z in idf.idfobjects["ZONE"]}
     for item in snapshot:
+        if item["zone"].upper() not in zones:
+            continue
         ring = item["ring"]
         is_floor = item["kind"] == "floor"
         z = sum(p[2] for p in ring) / len(ring)
@@ -1171,7 +1187,7 @@ def _restore_lost_roofs(idf, snapshot: list[dict]) -> dict:
         missing = own.difference(unary_union(cover)) if cover else own
         if missing.area <= ROOF_GAP_TRIGGER_M2:
             continue
-        for part in _polygon_parts(missing):
+        for part in [piece for whole_part in _polygon_parts(missing) for piece in _split_holes(whole_part)]:
             if part.area < CLIP_MIN_PIECE_M2:
                 continue
             name, k = item["name"], 0
@@ -2002,7 +2018,7 @@ def build_idf_for_building(
 
     def _extrude_and_remember_roofs(target, valid_zones, exc):
         _extrude_zone_groups_per_storey(target, valid_zones, exc)
-        roofs.extend(_roof_snapshot(target))
+        roofs[:] = _roof_snapshot(target)
 
     _surfaces._extrude_zone_groups = _extrude_and_remember_roofs
     try:

@@ -2,8 +2,10 @@
 pieces left twice when a cut fails."""
 from __future__ import annotations
 
+import pandas as pd
 import pytest
 from shapely.geometry import Polygon, box
+from shapely.ops import unary_union
 
 import scripts.run_eu_s2_campaign as camp
 
@@ -18,8 +20,8 @@ class _Surface:
 
 
 class _Idf:
-    def __init__(self, surfaces):
-        self.idfobjects = {"BUILDINGSURFACE:DETAILED": surfaces}
+    def __init__(self, surfaces, zones=("A", "B")):
+        self.idfobjects = {"BUILDINGSURFACE:DETAILED": surfaces, "ZONE": [_Surface(Name=z) for z in zones]}
 
     def newidfobject(self, _key, **fields):
         surface = _Surface(**fields)
@@ -87,3 +89,54 @@ def test_a_failed_cut_is_repeated_on_a_grid(monkeypatch):
     assert camp._remainder(whole, overlap).area == pytest.approx(30.0, abs=0.02)
     monkeypatch.setenv("OPENUBEM_EU_CHECK_REMAINDER", "0")
     assert camp._remainder(whole, overlap).area == pytest.approx(50.0)
+
+
+def test_a_ring_shaped_gap_is_written_as_hole_free_pieces():
+    def square(a, b):
+        return [(a, a, 9.0), (b, a, 9.0), (b, b, 9.0), (a, b, 9.0)]
+
+    snapshot = camp._roof_snapshot(_Idf([_top("A roof", "A", square(0, 10))]))
+    idf = _Idf([_top("A roof_1", "A", square(3, 7))])
+    stats = camp._restore_lost_roofs(idf, snapshot)
+    added = [Polygon([(p[0], p[1]) for p in s.coords]) for s in idf.idfobjects["BUILDINGSURFACE:DETAILED"][1:]]
+    survivor = box(3, 3, 7, 7)
+    assert all(piece.is_valid and not piece.interiors for piece in added)
+    assert sum(piece.area for piece in added) == pytest.approx(84.0, abs=0.05) == stats["area_m2"]
+    assert all(piece.intersection(survivor).area < 1e-6 for piece in added)
+    assert unary_union(added).area == pytest.approx(sum(piece.area for piece in added))
+    assert stats["roofs_restored"] == len(added) == len({s.Name for s in idf.idfobjects["BUILDINGSURFACE:DETAILED"][1:]})
+
+
+def test_a_vanished_zone_is_not_restored():
+    idf = _Idf([], zones=("A",))
+    assert camp._restore_lost_roofs(idf, _snapshot())["roofs_restored"] == 1
+    assert [s.Zone_Name for s in idf.idfobjects["BUILDINGSURFACE:DETAILED"]] == ["A"]
+
+
+def test_a_zone_left_without_surfaces_is_restored():
+    idf = _Idf([])
+    assert camp._restore_lost_roofs(idf, _snapshot())["roofs_restored"] == 2
+
+
+def test_a_repeated_extrusion_replaces_the_snapshot(monkeypatch, tmp_path):
+    class _Stop(Exception):
+        pass
+
+    seen = []
+
+    def extrude_twice(idf, zones, context):
+        for _ in range(2):
+            camp._surfaces._extrude_zone_groups(idf, zones, None)
+
+    def capture(idf, snapshot):
+        seen.extend(snapshot)
+        raise _Stop
+
+    monkeypatch.setattr(camp, "extrude_geometry", extrude_twice)
+    monkeypatch.setattr(camp, "_extrude_zone_groups_per_storey", lambda *args: None)
+    monkeypatch.setattr(camp, "_roof_snapshot", lambda idf: [{"name": "A roof"}])
+    monkeypatch.setattr(camp, "_clip_zone_horizontals_to_own_polygon", lambda *args: {})
+    monkeypatch.setattr(camp, "_restore_lost_roofs", capture)
+    with pytest.raises(_Stop):
+        camp.build_idf_for_building(pd.Series({"building_id": "retry"}), {}, [], tmp_path)
+    assert seen == [{"name": "A roof"}]

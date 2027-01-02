@@ -994,20 +994,22 @@ HEATING_UPDATE_NOTE = (
 )
 
 
-def _load_eu11_eui(district: str, per_home_path: Path = RESULTS_PER_HOME) -> dict[str, float | None]:
+def _load_eu11_eui(district: str, per_home_path: Path = RESULTS_PER_HOME) -> tuple[dict[str, float | None], bool]:
     df = pd.read_csv(per_home_path, dtype={"building_id": str})
     df = df[(df["district"] == district) & (df["has_result"].astype(str) == "True")]
     eui_by_id: dict[str, float | None] = {}
     for bid, eui in zip(df["building_id"], df["eui_heating_kwh_m2"]):
         eui_by_id[bid] = float(eui) if pd.notna(eui) else None
     if per_home_path.resolve().parent != RESULTS_DIR.resolve():
-        return eui_by_id
+        return eui_by_id, False
     new = pd.read_csv(HEATING_UPDATE, dtype={"building_id": str})
     new = new[new["site"] == district].set_index("building_id")["eui_kwh_m2"]
+    if new.empty:
+        return eui_by_id, False
     missing = [bid for bid, eui in eui_by_id.items() if eui is not None and bid not in new.index]
     if missing:
         raise ValueError(f"{district}: {len(missing)} homes have no updated heating, first {missing[0]}")
-    return {bid: None if eui is None else float(new[bid]) for bid, eui in eui_by_id.items()}
+    return {bid: None if eui is None else float(new[bid]) for bid, eui in eui_by_id.items()}, True
 
 
 def _load_eu21_evidence(district: str) -> dict[str, dict[str, Any]]:
@@ -1219,10 +1221,10 @@ def build_district(
         _fx = pd.read_csv(FIXED_DIR / "manifest_all_193.csv", dtype=str)
         for _, _r in _fx[_fx["district"] == district].iterrows():
             _bid = _r["building_id"]
-            _np = read_building_plan(Path(_r["idf"]), stem=_r["stem"], building_id=_bid, district=district, geometry_outcome=_outcome_new[_bid])
+            _np = read_building_plan(FIXED_DIR / district / "idfs" / f"{_r['stem']}.idf", stem=_r["stem"], building_id=_bid, district=district, geometry_outcome=_outcome_new[_bid])
             plans_by_id[_bid] = _np
             idf_root_by_id[_bid] = FIXED_DIR / district
-    eui_by_id = _load_eu11_eui(district, results_per_home)
+    eui_by_id, heating_updated = _load_eu11_eui(district, results_per_home)
 
     # EU-21 no-core cutter evidence (checks/status/verdict/scheme), loaded
     # once per district (T03) -- annotation only, joined on the same `bid`,
@@ -1407,7 +1409,7 @@ def build_district(
         f"Of the {simulated_count + idf_only_count:,} with an IDF, {ruled_count:,} carry a dwelling "
         f"layout ruled from their own IDF zones and {massing_count:,} are a massing box (one "
         "undivided zone per storey). Zone polygons drawn in the floor-plan modal come directly "
-        "from these IDFs, never from the layout side-cars." + HEATING_UPDATE_NOTE
+        "from these IDFs, never from the layout side-cars." + (HEATING_UPDATE_NOTE if heating_updated else "")
     )
 
     # Construct scene dict
@@ -1515,8 +1517,9 @@ def build_district(
             "exclude_all_232.csv": _file_sha256(FIXED_DIR / "exclude_all_232.csv"),
         }
 
-    generated_from.append(HEATING_UPDATE.relative_to(REPO_ROOT).as_posix())
-    sha256_map[HEATING_UPDATE.name] = _file_sha256(HEATING_UPDATE)
+    if heating_updated:
+        generated_from.append(HEATING_UPDATE.relative_to(REPO_ROOT).as_posix())
+        sha256_map[HEATING_UPDATE.name] = _file_sha256(HEATING_UPDATE)
     sources_dict: dict[str, Any] = {
         "cell": district,
         "viewer": viewer_name,

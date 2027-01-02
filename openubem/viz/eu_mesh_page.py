@@ -289,7 +289,7 @@ def collect_page(city: eu_mesh.City, progress=lambda text: None) -> PageData:
         "name": city.name,
         "licence": city.licence,
         "datasets": city.datasets,
-        "results_date": _results_date(eu_mesh.HEATING_UPDATE),
+        "results_date": _results_date(city.results if eu_mesh.updated_heating(city).empty else eu_mesh.HEATING_UPDATE),
         "listed": len(listed),
     }
     return PageData(meta, buildings, blocks)
